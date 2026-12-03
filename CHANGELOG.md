@@ -1,0 +1,129 @@
+# Changelog
+
+Newest first. Frame rates were measured on a stock 2 MB Raspberry Pi Pico with the serial `b`
+command. The Game Boy runs at 59.73 fps.
+
+## v10: Sound (pre-release, awaiting hardware test)
+
+- Sound is on by default (`ENABLE_SOUND 1` in `gb_config.h`): all four Game Boy channels through
+  minigb_apu, 44.1 kHz 16-bit stereo, over I2S to a MAX98357A (DIN GP26, BCLK GP27, LRC GP28).
+- The audio output now paces emulation: writing samples blocks while the I2S buffers are full,
+  as in the original firmware. The frame limiter is off in sound builds, because two timers would
+  drift apart and cause periodic glitches. The serial `l` key explains this.
+- I2S buffering raised to 6 × 256 samples, about 35 ms. The library default (6 × 64, about 9 ms)
+  is shorter than one 16.7 ms frame, so any frame-time jitter would cause a dropout.
+- The sound emulation's per-sample code runs from RAM.
+- The `b` report adds audio time per frame: *gen* (synthesis) and *wait* (spare time spent
+  blocked on I2S). A wait near zero means no headroom.
+- Fast-forward mutes audio and runs uncapped.
+
+## v9: Dedicated buttons (current stable baseline)
+
+- Three optional buttons, active on press and OR'ed with the existing SELECT combinations:
+  X (GP10) saves, Y (GP11) toggles fast-forward, USER (GP1) saves and returns to the menu.
+- Each has a 200 ms lockout so contact bounce can't fire it twice. This matters most for the
+  fast-forward toggle, where a bounce would switch it straight back off.
+- A board without these buttons needs no change, because an unconnected pin reads as not pressed.
+  If it uses one of the GPIOs for something else, set that pin to `-1`.
+- The firmware version is printed at boot and on the `b` line.
+- Corrected a code comment that said hotkeys act on release; they act on press.
+
+## v8: Menu orientation
+
+- The ROM menu, loading screen and error messages are drawn rotated 180° to match the game
+  screen. The display driver gained a rotation mode for its rectangle, pixel, image and text
+  drawing. It is switched on for the menu and off before the game takes over the screen, so the
+  game's own drawing path is unchanged.
+- Confirmed working on hardware.
+
+## v7: Fix for The Legend of Zelda: Oracle of Ages freezing after the CAPCOM logo
+
+- **Root cause:** with sound compiled out, reading the sound status register NR52 (0xFF26)
+  returned the last value the game wrote. On real hardware its low four bits are read-only flags
+  showing which channels are playing. Oracle of Ages switches off channel 3, then waits for bit 2
+  to clear. It had written 0x8F, so the bit stayed set and the loop never ended. The v6 state dump
+  showed the game stuck in that loop at 0x49C9–0x49D1.
+- **Fix:** with sound off, NR52 reports every channel stopped. The table that masks the other
+  sound registers was also indexed from 0xFF00 instead of 0xFF10, so those registers read back
+  wrong too. That is fixed as well.
+- The original firmware has sound on, so its audio emulation reports channel status correctly and
+  never hit this. The port exposed it by building without sound.
+
+## v6: Debug state dump
+
+- New serial `p` command: emulated CPU registers, interrupt and display registers, ROM bank,
+  Game Boy Color state (work RAM and video RAM banks, double speed, HDMA), and the code bytes
+  around the program counter.
+
+## v5: Full Game Boy Color work RAM
+
+- **Root cause:** upstream cut the Color work RAM from 32 KB to 28 KB to save memory, with a
+  comment to restore it on a bigger chip. Color games switch between eight 4 KB banks, so with
+  28 KB, using the eighth bank read and wrote past the end of the array into video RAM.
+- **Fix:** `WRAM_SIZE` restored to 0x8000 (32 KB). The port has RAM to spare. This alone did not
+  fix Oracle of Ages; see v7.
+
+## v4: Display SPI clock and frame limiter
+
+- **Root cause of the ~47 fps limit:** arduino-pico leaves the peripheral clock on the 48 MHz
+  USB clock, which caps SPI at 24 MHz. Sending a 160×144 frame at 24 MHz takes 15.4 ms of the
+  16.7 ms frame time. The original firmware ran the peripheral clock from the CPU clock, which
+  put its display SPI at about 44 MHz.
+- **Fix:** the peripheral clock now follows the CPU clock. The true frequency is registered with
+  the SDK, so the SD card's SPI speed is still calculated correctly. The display SPI runs at
+  41.7 MHz at 250 MHz and 46 MHz at 276 MHz.
+- Added a 59.73 Hz frame limiter, because with sound off nothing else paced the emulator.
+  Fast-forward bypasses it, and the serial `l` key toggles it.
+- The `b` report now shows the CPU clock, the display SPI clock and the limiter state.
+- **Result:** 58.8 fps at 250 MHz (limiter on) and 78.1 fps at 276 MHz (limiter off), so 276 MHz
+  became the recommended build.
+
+## v3: Hot code moved to RAM
+
+- The CPU core, memory access, line rendering, emulator callbacks and display write path run
+  from RAM instead of flash.
+- **Result:** 47 fps against 46–47 before, so fetching code from flash was not the bottleneck.
+  The change was kept because it leaves the flash cache free for ROM data.
+- Built at 250 MHz and 276 MHz.
+
+## v2: Fix for freezing when a game is selected
+
+- **Root cause:** when a sketch uses `setup1()`/`loop1()`, arduino-pico splits an 8 KB stack
+  area into 4 KB per core, with core 1's stack directly below core 0's. The ROM menu kept a 5.6 KB
+  filename table on core 0's stack, which overflowed into core 1's stack and killed core 1. When a
+  game was selected, the flash copy called `rp2040.idleOtherCore()` and waited forever for core 1
+  to respond. The original firmware only started core 1 after the menu, so it never hit this.
+- **Fix:** the table is now a static variable, and `core1_separate_stack = true` gives core 1 its
+  own 8 KB stack. The largest stack frame on the menu path is now 360 bytes; the table alone had
+  been 5.6 KB.
+- ROMs larger than 1 MB are refused with a message. Copying them would run past the end of a
+  2 MB chip and overwrite the firmware.
+- Loading progress shown on screen and over serial.
+- **Result:** games load and run, at 46–47 fps.
+
+## v1: First Arduino build for a 2 MB Pico
+
+- Ported the integration layer (the original `src/main.c`) to the Earle Philhower arduino-pico
+  core: `setup()` and `loop()`, core 1 through `loop1()` and `rp2040.fifo`, flash programming with
+  `rp2040.idleOtherCore()`, the Arduino SD library on SPI1, and `Serial` in place of stdio.
+- The emulator is compiled as C in one file (`gb_core.c`) behind an `extern "C"` bridge
+  (`gb_core.h`). The feature switches live in `gb_config.h`, shared by both sides.
+- The sketch code lives in `game.cpp`. In the `.ino`, the Arduino IDE's generated prototypes
+  corrupted the `extern "C"` glue.
+- ROM staged at a 1 MB offset, with Flash Size set to "2MB (no FS)". The first draft of the port
+  assumed a 4 MB offset and a board with more flash.
+- Button map: UP GP3, DOWN GP5, LEFT GP4, RIGHT GP2.
+- Compiled with arduino-cli and arduino-pico 6.0.0.
+
+## Pico SDK builds (before the Arduino port)
+
+Rebuilds of the original peterk268/RP2040-GBC firmware with Pico SDK 1.5.1 and ARM GCC 13.2:
+
+- `RP2040-GBC-remapped.uf2`: UP GP5, DOWN GP2, LEFT GP4, RIGHT GP3.
+- `RP2040-GBC-buttons-v2.uf2`: UP GP3, DOWN GP5, LEFT GP4, RIGHT GP2. This mapping carried over
+  to the Arduino port.
+- In both, the ROM staging offset changed from a fixed 4 MB to the flash size minus 1 MB (1 MB on
+  a 2 MB Pico). On a 2 MB chip the 4 MB offset is past the end of flash, and flash chips
+  typically wrap such addresses back to the start, so the ROM copy could overwrite the firmware.
+- Built at -O2: that firmware copies all its code into RAM at boot (`copy_to_ram`), and the -O3
+  build overflowed RAM by about 5 KB.

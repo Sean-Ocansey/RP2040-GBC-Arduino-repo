@@ -1,0 +1,13 @@
+# Build output (firmware is published as release assets, not committed)
+build/
+*.uf2
+*.elf
+*.bin
+*.hex
+*.map
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

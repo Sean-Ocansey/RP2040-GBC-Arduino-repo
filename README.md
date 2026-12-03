@@ -1,0 +1,267 @@
+# RP2040_GBC
+
+**A Game Boy and Game Boy Color emulator for the RP2040, built in the Arduino IDE, with its own
+handheld PCB.**
+
+![The RP2040 GBC Console PCB](hardware/RP2040-GBC-Console/images/console-revised-front.png)
+
+RP2040_GBC is an Arduino port of [peterk268/RP2040-GBC](https://github.com/peterk268/RP2040-GBC),
+itself a Game Boy Color fork of the [Pico-GB](https://github.com/YouMakeTech/Pico-GB) and
+[RP2040-GB](https://github.com/deltabeard/RP2040-GB) projects, all built on the
+[Peanut-GB](https://github.com/deltabeard/Peanut-GB) emulator core. It runs on the **RP2040 GBC
+Console** PCB, whose design files are in [`hardware/`](hardware), or on a **stock 2 MB Raspberry Pi
+Pico** with an ILI9225 SPI LCD, a micro-SD card for ROMs and saves, and a MAX98357A I2S amplifier
+for sound.
+
+| Release | Status | What it adds |
+|---|---|---|
+| **v10** | Pre-release: awaiting hardware test | Sound (all four Game Boy channels, 44.1 kHz stereo over I2S) |
+| **v9** | Current stable baseline | Dedicated save / fast-forward / exit buttons; no sound |
+
+The full history, including the root cause of every bug fixed during the port, is in
+[CHANGELOG.md](CHANGELOG.md).
+
+## Features
+
+- Runs original Game Boy and Game Boy Color games (Peanut-GB with full Color support).
+- Original Game Boy games run at full speed at 276 MHz (78 fps measured with the limiter off).
+- ROM menu on screen: pick a game from the SD card and it is copied into flash and run from there.
+- Battery saves written back to the SD card.
+- Both cores used: core 0 emulates, core 1 drives the display.
+- Sound through a MAX98357A, paced by the audio clock (v10).
+- Fast-forward, manual colour palettes for original Game Boy games, PWM backlight control.
+- USB serial diagnostics: frame rate and clock report, and an emulated-CPU state dump.
+
+## Quick start
+
+1. Download `RP2040_GBC-v9-276MHz.uf2` (stable) or `RP2040_GBC-v10-276MHz.uf2` (sound) from
+   [Releases](../../releases).
+2. Hold **BOOTSEL**, plug the Pico into USB, and copy the UF2 onto the **RPI-RP2** drive.
+3. Format a micro-SD card as **FAT32** and put your own `.gb` / `.gbc` ROMs in its **root** folder.
+
+No ROMs are included. Use only games you own.
+
+## Hardware
+
+The **RP2040 GBC Console** PCB puts everything on one 97.5 × 38.5 mm board: RP2040, 2 MB flash,
+2.0" ILI9225 screen, micro-SD, MAX98357A amplifier, USB-C and battery charging. Its schematic,
+Gerbers and EasyEDA source are in [`hardware/`](hardware). Read
+[hardware/README.md](hardware/README.md) before building one: it covers the battery charger's
+voltage, the D-pad wiring of the current layouts and the flash speed.
+
+To build one from parts instead:
+
+| Part | Notes |
+|---|---|
+| Raspberry Pi Pico (RP2040, 2 MB flash) | Stock board; larger flash raises the ROM size limit |
+| ILI9225 176×220 SPI display | 2.2" modules usually include a micro-SD slot |
+| micro-SD card | FAT32, ROMs in the root folder |
+| 8 push buttons, plus 3 optional | Each switches its GPIO to GND (internal pull-ups) |
+| MAX98357A I2S amplifier and speaker | Needed for sound (v10); gain set by its GAIN pin |
+
+### Wiring
+
+The D-pad pins below are the firmware defaults, which match the console's May 2023 layout. Consoles
+made from the Gerbers in `hardware/` wire the D-pad as UP GP2, DOWN GP3, LEFT GP4, RIGHT GP5; see
+[hardware/README.md](hardware/README.md#firmware-settings-for-these-boards).
+
+| Button | GPIO | | Display (ILI9225) | GPIO | | SD card | GPIO |
+|---|---|---|---|---|---|---|---|
+| UP | GP3 | | CS | GP17 | | MISO (SPI1 RX) | GP12 |
+| DOWN | GP5 | | CLK (SPI0 SCK) | GP18 | | CS | GP13 |
+| LEFT | GP4 | | SDI (SPI0 TX) | GP19 | | SCK | GP14 |
+| RIGHT | GP2 | | RS / DC | GP20 | | MOSI (SPI1 TX) | GP15 |
+| A | GP6 | | RST | GP21 | | | |
+| B | GP7 | | LED (backlight, PWM) | GP22 | | **Audio (MAX98357A)** | **GPIO** |
+| SELECT | GP8 | | | | | DIN | GP26 |
+| START | GP9 | | | | | BCLK | GP27 |
+| X (save, optional) | GP10 | | | | | LRC | GP28 |
+| Y (fast-forward, optional) | GP11 | | | | | | |
+| USER (exit, optional) | GP1 | | | | | | |
+
+## Building from source
+
+1. In the Arduino IDE, open **File → Preferences** and add this to *Additional boards manager URLs*:
+   ```
+   https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+   ```
+2. In **Tools → Board → Boards Manager**, install **Raspberry Pi Pico/RP2040/RP2350** by
+   Earle F. Philhower, III. Releases are built with version 6.0.0.
+3. Set the **Tools** menu:
+
+   | Setting | Value | Why |
+   |---|---|---|
+   | Board | Raspberry Pi Pico | |
+   | Flash Size | **2MB (no FS)** | The ROM is staged where the filesystem would otherwise go |
+   | CPU Speed | **276 MHz (Overclock)** | Needed for full speed; use 250 MHz if your board is unstable |
+   | Optimize | Optimize More (-O2) | |
+   | Debug Port | **Disabled** | GP1 is used by the USER button |
+
+4. Open `RP2040_GBC/RP2040_GBC.ino` and click **Upload**. Hold BOOTSEL for the first upload.
+
+This needs the **Earle Philhower arduino-pico core**. The Arduino Mbed OS RP2040 core is not
+supported: it has no second-core `setup1()`/`loop1()` support and doesn't expose the Pico SDK
+hardware APIs the emulator relies on.
+
+## Controls
+
+**ROM menu**
+
+| Input | Action |
+|---|---|
+| UP / DOWN | Move the highlight |
+| LEFT / RIGHT | Previous / next page (22 ROMs per page) |
+| A or B | Copy the highlighted ROM to flash and start it |
+| START | Restart the ROM already in flash, without copying |
+
+**In game**, the D-pad, A, B, SELECT and START are the Game Boy's buttons. Hotkeys act when the
+second button goes down while SELECT is already held. The dedicated buttons do the same jobs, and
+the two are OR'ed, so the combinations always work.
+
+| Action | Combination | Dedicated button |
+|---|---|---|
+| Write the game's battery save to the SD card | SELECT + B | X |
+| Toggle fast-forward | SELECT + A | Y |
+| Save, then return to the ROM menu | SELECT + START | USER |
+| Cycle manual palette (original Game Boy games) | SELECT + LEFT / RIGHT | |
+| Backlight brighter / dimmer | SELECT + UP / DOWN | |
+
+X and Y here mean the buttons on GP10 and GP11. On the console PCB those switches are printed
+Y_BTN and X_BTN respectively; [hardware/README.md](hardware/README.md#firmware-settings-for-these-boards)
+shows how to swap them.
+
+"Save" stores what the game itself saved, not a save state. Hold **SELECT at power-on** to
+reboot into the USB bootloader for reflashing.
+
+### Serial monitor
+
+USB serial at 115200 baud. Set the line ending to **No line ending**, because Enter is read as START.
+
+| Key | Action |
+|---|---|
+| `b` | Report frame rate, CPU clock, display SPI clock, pacing and firmware version. With sound on, also audio time per frame: *gen* is synthesis time, *wait* is spare time |
+| `p` | Dump the emulated CPU and IO registers, Game Boy Color state and the code bytes around PC |
+| `l` | Frame limiter on/off (builds without sound) |
+| `f` | Toggle fast-forward |
+| `q` | Return to the menu without saving |
+| `8` `2` `4` `6`, `z`, `x` | Press UP, DOWN, LEFT, RIGHT, A, B |
+
+## Configuration
+
+| Setting | File | Default | Notes |
+|---|---|---|---|
+| `ENABLE_SOUND` | `gb_config.h` | `1` (v10) | `0` builds without sound and uses the 59.73 Hz frame limiter |
+| `GPIO_*` pin numbers | `game.cpp` | See wiring | Set `GPIO_X_SAVE`, `GPIO_Y_FFWD` or `GPIO_USER_EXIT` to `-1` if your board uses that pin for something else |
+| `FLASH_TOTAL_BYTES` | `game.cpp` | 2 MB | Raise it on a board with more flash |
+| `FLASH_TARGET_OFFSET` | `game.cpp` | 1 MB | Where in flash the ROM is staged |
+| `FW_VERSION` | `game.cpp` | `"v10"` | Shown at boot and on the `b` line |
+
+### ROM size and flash layout
+
+The selected ROM is copied from the SD card into flash at a **1 MB offset** and executed in place,
+so the largest ROM a 2 MB Pico can run is **1 MB**. Larger ROMs are refused with a message,
+because writing them would run past the end of flash and overwrite the firmware. Game Boy ROMs come
+in power-of-two sizes, so 2 MB games such as Pokémon Gold, Silver and Crystal need a 4 MB flash
+chip. For that, set `FLASH_TOTAL_BYTES` to 4 MB and select **Generic RP2040**, **4MB (no FS)** and
+Boot Stage 2 **W25Q080 QSPI /2**. The on-screen size message still reads 1 MB; that is cosmetic.
+
+## Performance
+
+Measured on a stock Pico during development:
+
+| Build | CPU | Display SPI | Frame rate |
+|---|---|---|---|
+| v2 | 250 MHz | 24 MHz | 46–47 fps |
+| v3 (hot code moved to RAM) | 250 MHz | 24 MHz | 47 fps |
+| v4 (display clock fixed) | 250 MHz | 41.7 MHz | 58.8 fps (limiter on) |
+| v4 | 276 MHz | 46 MHz | 78.1 fps (limiter off) |
+
+The Game Boy runs at 59.73 fps. Game Boy Color games that switch the CPU into double-speed mode
+need roughly twice the emulation work per frame: *The Legend of Zelda: Oracle of Ages* runs at
+41–43 fps (about 70% speed) at 276 MHz.
+
+## Known limitations
+
+- Double-speed Game Boy Color games run below full speed, and with sound on their audio has gaps.
+- 1 MB maximum ROM size on a 2 MB Pico.
+- Parts run above their ratings at 276 MHz: the flash at 138 MHz and the ILI9225 at 46 MHz SPI. A
+  Pico's flash is rated 133 MHz, and the console PCB's GD25Q16C 104 MHz. Both work on the
+  development board. If you see glitches or crashes, use 250 MHz; on the console PCB you can also
+  slow the flash, as described in [hardware/README.md](hardware/README.md#firmware-settings-for-these-boards).
+- Sound (v10) has not yet been verified on hardware, and there is no software volume control.
+- ROMs are read from the SD card's root folder only.
+
+## How it works
+
+```mermaid
+flowchart LR
+    SD["micro-SD (FAT32)"] -->|"ROM copied in 4 KB sectors"| FL["Flash, 1 MB offset"]
+    FL -->|"XIP reads"| C0["Core 0: Peanut-GB"]
+    C0 <-->|"battery saves"| SD
+    BTN["Buttons"] --> C0
+    C0 -->|"scanlines via rp2040.fifo"| C1["Core 1: line renderer"]
+    C1 -->|"SPI0"| LCD["ILI9225 LCD"]
+    C0 -->|"minigb_apu samples, I2S"| AMP["MAX98357A"]
+```
+
+- **C core, C++ sketch.** The emulator is compiled as C in one file (`gb_core.c`). The sketch
+  sees only its declarations, through an `extern "C"` bridge (`gb_core.h`). `gb_config.h` holds
+  the feature switches that both sides must agree on, because they change the layout of the
+  emulator's main structure.
+- **Code lives in `game.cpp`.** The Arduino IDE inserts its own function prototypes into `.ino`
+  files, and that broke the `extern "C"` glue, so the `.ino` is only a stub.
+- **Second core.** arduino-pico starts core 1 itself and runs `loop1()`. The cores talk through
+  `rp2040.fifo`, because the hardware FIFO is reserved by the core. Core 1 has its own 8 KB stack.
+- **Flash programming.** Each 4 KB sector is erased and written with core 1 parked
+  (`rp2040.idleOtherCore()`) and interrupts off. The SD read between sectors runs normally.
+- **Speed.** The CPU core, memory access, line rendering, display path and sound synthesis run from
+  RAM, leaving the flash cache to ROM data. The peripheral clock follows the CPU clock, as in the
+  original firmware, so the display SPI isn't capped at 24 MHz.
+- **Pacing.** With sound on, writing audio blocks while the I2S buffers are full, which holds the
+  emulator to real time. Without sound, a frame limiter does the same job.
+
+## Repository layout
+
+```
+.
+├── RP2040_GBC/            Arduino sketch: open RP2040_GBC.ino
+│   ├── RP2040_GBC.ino     Stub required by the Arduino IDE
+│   ├── game.cpp           Setup, ROM menu, frame loop, hotkeys, hardware glue
+│   ├── gb_config.h        Feature switches shared by the C and C++ sides
+│   ├── gb_core.c/.h       Emulator compiled as C, and the C++ bridge
+│   ├── peanut_gb.h        Peanut-GB emulator core
+│   ├── gbcolors.h         Colour palettes for original Game Boy games
+│   ├── minigb_apu.c/.h    Sound emulation
+│   ├── mk_ili9225.c/.h    ILI9225 display driver
+│   └── hedley.h           Compiler macro helpers
+├── hardware/              PCB design files
+│   ├── RP2040-GBC-Console/   Schematic, Gerbers and EasyEDA source for the console
+│   └── RP2040-Multi-PCB/     Gerbers and EasyEDA source for the Multi-PCB rev 5
+├── licenses/              Licence texts that third-party code refers to
+├── CHANGELOG.md
+├── LICENSE
+└── THIRD_PARTY_NOTICES.md
+```
+
+## Roadmap
+
+- Verify sound (v10) on hardware and add a volume control.
+- Speed up double-speed Game Boy Color games.
+- A firmware option to select the console PCB layout, so the D-pad pins don't need editing.
+- Move to an ST7789 display: a 1.9" 170×320 panel fits the 160×144 picture at 1:1.
+- Optional 4 MB flash build for 2 MB games.
+
+## Credits and licence
+
+The code written for this port is released under the [MIT licence](LICENSE). The emulator, sound
+and display code come from other projects and keep their own licences (MIT, 0BSD and CC0), as
+listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The RP2040 GBC Console and Multi-PCB hardware is designed by
+[Sean Ocansey](https://github.com/Sean-Ocansey).
+
+Thanks to Mahyar Koshkouei (Peanut-GB, RP2040-GB, ILI9225 driver), Alex Baines (minigb_apu),
+Vincent Mistler / YouMakeTech (Pico-GB), peterk268 (RP2040-GBC) and Earle F. Philhower, III
+(arduino-pico).
+
+Use at your own risk. Overclocking and running parts beyond their ratings can shorten their life.
