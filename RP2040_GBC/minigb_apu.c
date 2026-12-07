@@ -10,15 +10,6 @@
 #include <string.h>
 
 #include "minigb_apu.h"
-#if defined(__has_include)
-#  if __has_include(<pico.h>)
-#    include <pico.h>
-#  endif
-#endif
-#ifndef __not_in_flash_func
-#define __not_in_flash_func(f) f   /* non-RP2040 builds: no-op */
-#endif
-
 
 #define DMG_CLOCK_FREQ_U	((unsigned)DMG_CLOCK_FREQ)
 #define AUDIO_NSAMPLES		(AUDIO_SAMPLES * 2u)
@@ -106,13 +97,13 @@ static struct chan {
 
 static int32_t vol_l, vol_r;
 
-static void __not_in_flash_func(set_note_freq)(struct chan *c, const uint32_t freq)
+static void set_note_freq(struct chan *c, const uint32_t freq)
 {
 	/* Lowest expected value of freq is 64. */
 	c->freq_inc = freq * (uint32_t)(FREQ_INC_REF / AUDIO_SAMPLE_RATE);
 }
 
-static void __not_in_flash_func(chan_enable)(const uint_fast8_t i, const bool enable)
+static void chan_enable(const uint_fast8_t i, const bool enable)
 {
 	uint8_t val;
 
@@ -125,7 +116,7 @@ static void __not_in_flash_func(chan_enable)(const uint_fast8_t i, const bool en
 	//audio_mem[0xFF26 - AUDIO_ADDR_COMPENSATION] |= 0x80 | ((uint8_t)enable) << i;
 }
 
-static void __not_in_flash_func(update_env)(struct chan *c)
+static void update_env(struct chan *c)
 {
 	c->env.counter += c->env.inc;
 
@@ -141,7 +132,7 @@ static void __not_in_flash_func(update_env)(struct chan *c)
 	}
 }
 
-static void __not_in_flash_func(update_len)(struct chan *c)
+static void update_len(struct chan *c)
 {
 	if (!c->len.enabled)
 		return;
@@ -168,7 +159,7 @@ static bool update_freq(struct chan *c, uint32_t *pos)
 	}
 }
 
-static void __not_in_flash_func(update_sweep)(struct chan *c)
+static void update_sweep(struct chan *c)
 {
 	c->sweep.counter += c->sweep.inc;
 
@@ -193,7 +184,7 @@ static void __not_in_flash_func(update_sweep)(struct chan *c)
 	}
 }
 
-static void __not_in_flash_func(update_square)(int16_t* samples, const bool ch2)
+static void update_square(int16_t* samples, const bool ch2)
 {
 	uint32_t freq;
 	struct chan* c = chans + ch2;
@@ -240,7 +231,7 @@ static void __not_in_flash_func(update_square)(int16_t* samples, const bool ch2)
 	}
 }
 
-static uint8_t __not_in_flash_func(wave_sample)(const unsigned int pos, const unsigned int volume)
+static uint8_t wave_sample(const unsigned int pos, const unsigned int volume)
 {
 	uint8_t sample;
 
@@ -253,7 +244,7 @@ static uint8_t __not_in_flash_func(wave_sample)(const unsigned int pos, const un
 	return volume ? (sample >> (volume - 1)) : 0;
 }
 
-static void __not_in_flash_func(update_wave)(int16_t *samples)
+static void update_wave(int16_t *samples)
 {
 	uint32_t freq;
 	struct chan *c = chans + 2;
@@ -307,7 +298,7 @@ static void __not_in_flash_func(update_wave)(int16_t *samples)
 	}
 }
 
-static void __not_in_flash_func(update_noise)(int16_t *samples)
+static void update_noise(int16_t *samples)
 {
 	struct chan *c = chans + 3;
 
@@ -374,7 +365,7 @@ static void __not_in_flash_func(update_noise)(int16_t *samples)
 /**
  * SDL2 style audio callback function.
  */
-void __not_in_flash_func(audio_callback)(void *userdata, int16_t *stream, size_t len)
+void audio_callback(void *userdata, int16_t *stream, size_t len)
 {
 	/* Appease unused variable warning. */
 	(void)userdata;
@@ -387,7 +378,7 @@ void __not_in_flash_func(audio_callback)(void *userdata, int16_t *stream, size_t
 	update_noise(stream);
 }
 
-static void __not_in_flash_func(chan_trigger)(uint_fast8_t i)
+static void chan_trigger(uint_fast8_t i)
 {
 	struct chan *c = chans + i;
 
@@ -440,7 +431,7 @@ static void __not_in_flash_func(chan_trigger)(uint_fast8_t i)
  *				This is not checked in this function.
  * \return	Byte at address.
  */
-uint8_t __not_in_flash_func(audio_read)(const uint16_t addr)
+uint8_t audio_read(const uint16_t addr)
 {
 	static const uint8_t ortab[] = {
 		0x80, 0x3f, 0x00, 0xff, 0xbf,
@@ -463,7 +454,7 @@ uint8_t __not_in_flash_func(audio_read)(const uint16_t addr)
  *				This is not checked in this function.
  * \param val	Byte to write at address.
  */
-void __not_in_flash_func(audio_write)(const uint16_t addr, const uint8_t val)
+void audio_write(const uint16_t addr, const uint8_t val)
 {
 	/* Find sound channel corresponding to register address. */
 	uint_fast8_t i;

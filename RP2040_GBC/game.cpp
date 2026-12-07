@@ -76,7 +76,7 @@
 #define GPIO_Y_FFWD    11   /* Y:    toggle fast-forward  (= SELECT + A)     */
 #define GPIO_USER_EXIT  1   /* USER: save + exit to menu  (= SELECT + START) */
 
-#define FW_VERSION "v10"     /* shown on the serial 'b' line and at boot */
+#define FW_VERSION "v9"     /* shown on the serial 'b' line and at boot */
 
 /* ILI9225 LCD on spi0. */
 #define GPIO_CS        17
@@ -157,10 +157,7 @@ static bool frame_limiter = true;         /* hold to Game Boy speed when sound i
 bool core1_separate_stack = true;
 
 #if ENABLE_SOUND
-static int16_t *stream = NULL;            /* one frame of interleaved L,R samples */
-static uint32_t audio_gen_us = 0;         /* time generating audio, for 'b' */
-static uint32_t audio_wait_us = 0;        /* time blocked on I2S = pacing slack */
-static uint32_t audio_frames = 0;
+static uint16_t *stream = NULL;           /* interleaved L,R 16-bit samples */
 static I2S i2s(OUTPUT);
 #endif
 
@@ -666,7 +663,7 @@ void setup(void)
 		rp2040.rebootToBootloader();
 
 #if ENABLE_SOUND
-	stream = (int16_t *)malloc(AUDIO_BUFFER_SIZE_BYTES);
+	stream = (uint16_t *)malloc(AUDIO_BUFFER_SIZE_BYTES);
 	if (stream != NULL)
 		memset(stream, 0, AUDIO_BUFFER_SIZE_BYTES);
 	else
@@ -676,12 +673,7 @@ void setup(void)
 	i2s.setDATA(GPIO_I2S_DIN);
 	i2s.setBitsPerSample(16);
 	i2s.setFrequency(AUDIO_SAMPLE_RATE);
-	/* 6 x 256 stereo samples = ~35 ms (about 2 frames) of output buffering.
-	 * The library default (6 x 64, ~9 ms) is less than one frame, so any
-	 * frame-time jitter would underrun. */
-	i2s.setBuffers(6, 256);
-	if (!i2s.begin())
-		Serial.printf("E I2S start failed\n");
+	i2s.begin();
 #endif
 
 	static struct gb_s gb;
@@ -765,18 +757,11 @@ void setup(void)
 #endif
 
 #if ENABLE_SOUND
-			/* One frame of audio (738 stereo samples at 44.1 kHz). write16 blocks
-			 * when the I2S buffers are full, so the audio clock paces emulation to
-			 * real time, as in the original firmware. Skipped in fast-forward. */
 			if (!gb.direct.frame_skip && stream != NULL) {
-				uint64_t t0 = time_us_64();
-				audio_callback(NULL, stream, AUDIO_BUFFER_SIZE_BYTES);
-				uint64_t t1 = time_us_64();
+				audio_callback(NULL, (int16_t *)stream, AUDIO_BUFFER_SIZE_BYTES);
 				for (unsigned i = 0; i < AUDIO_SAMPLES; i++)
-					i2s.write16(stream[2 * i], stream[2 * i + 1]);
-				audio_gen_us  += (uint32_t)(t1 - t0);
-				audio_wait_us += (uint32_t)(time_us_64() - t1);
-				audio_frames++;
+					i2s.write16((int16_t)stream[2 * i],
+					            (int16_t)stream[2 * i + 1]);
 			}
 #endif
 
@@ -902,36 +887,20 @@ void setup(void)
 					break;
 				}
 				case 'l':
-#if ENABLE_SOUND
-					Serial.printf("I no frame limiter with sound on: audio output paces emulation\n");
-#else
 					frame_limiter = !frame_limiter;
 					Serial.printf("I frame limiter %s\n", frame_limiter ? "on" : "off");
-#endif
 					break;
 				case 'b': {
 					uint64_t end_time = time_us_64();
 					uint32_t diff = (uint32_t)(end_time - start_time);
 					uint32_t fps  = diff ? (uint32_t)(((uint64_t)frames * 1000000ULL) / diff) : 0;
-					Serial.printf("Frames: %lu  Time: %lu us  FPS: %lu  (CPU %lu MHz, LCD SPI %lu.%lu MHz, %s, " FW_VERSION ")\n",
+					Serial.printf("Frames: %lu  Time: %lu us  FPS: %lu  (CPU %lu MHz, LCD SPI %lu.%lu MHz, limiter %s, " FW_VERSION ")\n",
 					              (unsigned long)frames, (unsigned long)diff,
 					              (unsigned long)fps,
 					              (unsigned long)(clock_get_hz(clk_sys) / 1000000),
 					              (unsigned long)(lcd_spi_hz / 1000000),
 					              (unsigned long)((lcd_spi_hz / 100000) % 10),
-#if ENABLE_SOUND
-					              "paced by audio");
-					if (audio_frames) {
-						/* gen = cost of making the sound; wait = time spent blocked on
-						 * I2S, i.e. spare time. wait near 0 means running below full speed. */
-						Serial.printf("Audio per frame: gen %lu us, wait %lu us\n",
-						              (unsigned long)(audio_gen_us / audio_frames),
-						              (unsigned long)(audio_wait_us / audio_frames));
-					}
-					audio_gen_us = audio_wait_us = audio_frames = 0;
-#else
-					              frame_limiter ? "limiter on" : "limiter off");
-#endif
+					              frame_limiter ? "on" : "off");
 					Serial.flush();
 					frames = 0;
 					start_time = time_us_64();

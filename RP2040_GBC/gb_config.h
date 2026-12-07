@@ -23,7 +23,7 @@
  * to build the I2S sound path. This value is read by BOTH the Peanut-GB
  * sound hooks and the sketch, so flip it here only. */
 #ifndef ENABLE_SOUND
-#define ENABLE_SOUND                 1
+#define ENABLE_SOUND                 0
 #endif
 
 /* Full Game Boy Color support (CGB palettes, double-speed, VRAM/WRAM banks).
