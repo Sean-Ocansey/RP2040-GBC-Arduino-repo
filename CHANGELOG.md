@@ -3,6 +3,35 @@
 Newest first. Frame rates were measured on a stock 2 MB Raspberry Pi Pico with the serial `b`
 command. The Game Boy runs at 59.73 fps.
 
+## v11: Larger ROMs (pre-release)
+
+Confirmed on hardware with a 4 MB flash chip: 2 MB games load and run. The cartridge clock, and
+the sound carried over from v10, are not yet confirmed.
+
+- The ROM space now follows the flash chip. At boot the firmware reads the chip's JEDEC ID, and the
+  space runs from the 1 MB offset to the end of the chip: 1 MB on a 2 MB chip, 3 MB on a 4 MB chip
+  (enough for 2 MB games such as Pokémon Gold, Silver and Crystal), 7 MB on an 8 MB chip. An
+  unrecognised ID keeps 2 MB.
+- One build covers every chip size, with Flash Size left on "2MB (no FS)". Recent Pico SDKs refuse
+  flash writes beyond the configured flash size, but disassembly shows the core's precompiled
+  flash routines are built with a 16 MB limit, so the menu setting doesn't restrict the ROM space.
+- The size check, the "ROM too big" message and the serial loading line use the detected size. The
+  loading line also shows the chip's JEDEC ID.
+- Faster loading: each 64 KB block is erased with one block-erase command, instead of sixteen 4 KB
+  sector erases. At typical datasheet timings that cuts the erase time by about three quarters
+  (for a 2 MB ROM on a W25Q32JV, from about 23 s to about 5 s).
+- Cartridge clock: games with an MBC3 timer (cartridge types 0Fh and 10h, such as Pokémon Gold,
+  Silver and Crystal) now have a running clock, advanced once per second of real time. It is saved
+  with the game, as a 9-byte footer after the cartridge RAM, and continues from there next time;
+  it pauses while the console is off or in the menu. Saves from earlier versions load unchanged,
+  with the clock starting from zero, and saves of games without a clock are unchanged.
+- Fixed a one-byte stack overflow: a ROM title can be 16 characters plus its terminator, but the
+  buffers holding it were 16 bytes. It affected original Game Boy games with 16-character titles.
+- Tested on the host against a simulated flash chip and SD card: 24 checks covering detection for
+  nine chip IDs, ROMs from 32 KB to 4 MB, and the clock footer. The simulation fails on any erase
+  or write that touches the firmware, passes the end of the chip, lands on un-erased flash, or
+  runs without core 1 parked and interrupts off.
+
 ## v10: Sound (pre-release, awaiting hardware test)
 
 - Sound is on by default (`ENABLE_SOUND 1` in `gb_config.h`): all four Game Boy channels through

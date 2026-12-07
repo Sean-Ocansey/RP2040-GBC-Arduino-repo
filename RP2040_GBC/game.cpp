@@ -76,7 +76,7 @@
 #define GPIO_Y_FFWD    11   /* Y:    toggle fast-forward  (= SELECT + A)     */
 #define GPIO_USER_EXIT  1   /* USER: save + exit to menu  (= SELECT + START) */
 
-#define FW_VERSION "v10"     /* shown on the serial 'b' line and at boot */
+#define FW_VERSION "v11"     /* shown on the serial 'b' line and at boot */
 
 /* ILI9225 LCD on spi0. */
 #define GPIO_CS        17
@@ -99,13 +99,19 @@
 
 /* ------------------------------------------------------------------------- */
 /*  ROM staging in flash.                                                     */
-/*  A copied .gb/.gbc image lives 4 MB into flash and is executed in place via */
-/*  the XIP window at rom[]. The board therefore needs > 4 MB of flash and a   */
-/*  filesystem layout that does not overlap this region (see README).         */
+/*  The selected .gb/.gbc file is copied from the SD card into flash starting */
+/*  1 MB in, and run in place through the XIP window at rom[]. The ROM area   */
+/*  runs to the end of the flash chip, whose size detect_flash_size() reads   */
+/*  from the chip at boot: 1 MB of ROM space on a 2 MB chip, 3 MB on 4 MB,    */
+/*  7 MB on 8 MB. The Tools > Flash Size setting doesn't limit this: build    */
+/*  with "2MB (no FS)" and the same firmware uses a larger chip's space (the  */
+/*  core's flash routines accept addresses up to 16 MB).                      */
 /* ------------------------------------------------------------------------- */
-#define FLASH_TOTAL_BYTES   (2 * 1024 * 1024)   /* stock Pico */
-#define FLASH_TARGET_OFFSET (1 * 1024 * 1024)  /* 2MB Pico: stage ROM in top 1MB; use Flash Size = "2MB (no FS)" */
-#define ROM_MAX_BYTES (FLASH_TOTAL_BYTES - FLASH_TARGET_OFFSET)
+#define FLASH_TARGET_OFFSET (1 * 1024 * 1024)
+#define FLASH_DEFAULT_BYTES (2 * 1024 * 1024)   /* assumed if the chip's ID isn't recognised */
+static uint32_t flash_size_bytes = FLASH_DEFAULT_BYTES;
+static uint32_t rom_area_bytes   = FLASH_DEFAULT_BYTES - FLASH_TARGET_OFFSET;
+static uint8_t  flash_jedec_id[3];          /* manufacturer, memory type, capacity */
 static const uint8_t *rom = (const uint8_t *)(XIP_BASE + FLASH_TARGET_OFFSET);
 static unsigned char rom_bank0[65536];
 
@@ -311,37 +317,58 @@ static bool is_gb_rom(const char *name)
 	return ends_with_ci(name, ".gb") || ends_with_ci(name, ".gbc");
 }
 
+/* Cartridges with a real-time clock (MBC3 + timer: cartridge types 0Fh and
+ * 10h, e.g. Pokemon Gold, Silver and Crystal) also keep the clock in the save
+ * file, after the cartridge RAM: "RTC1", then seconds, minutes, hours, day
+ * (low 8 bits) and the day-high/halt/carry byte. A save without it still
+ * loads, with the clock starting from zero. The clock runs while the game
+ * runs and is paused while the console is off or in the menu. */
+static bool cart_has_rtc = false;
+static const char rtc_magic[4] = { 'R', 'T', 'C', '1' };
+
 /* Load the battery-backed save for the running game, if one exists on the SD. */
 static void read_cart_ram_file(struct gb_s *gb)
 {
-	char filename[16];
+	char filename[17];   /* title: up to 16 characters + NUL */
 	gb_get_rom_name(gb, filename);
 	uint_fast32_t save_size = gb_get_save_size(gb);
 
-	if (save_size == 0) {
+	if (save_size == 0 && !cart_has_rtc) {
 		Serial.printf("I no cart RAM for %s\n", filename);
 		return;
 	}
 
 	File f = SD.open(filename, FILE_READ);
-	if (f) {
-		f.read(ram, save_size);
-		f.close();
-		Serial.printf("I read_cart_ram_file(%s) %lu bytes\n",
-		              filename, (unsigned long)save_size);
-	} else {
+	if (!f) {
 		Serial.printf("I no save file %s yet (new game)\n", filename);
+		return;
 	}
+	if (save_size)
+		f.read(ram, save_size);
+	if (cart_has_rtc) {
+		uint8_t footer[sizeof rtc_magic + 5];
+		if ((size_t)f.read(footer, sizeof footer) == sizeof footer &&
+		    memcmp(footer, rtc_magic, sizeof rtc_magic) == 0 &&
+		    footer[4] < 60 && footer[5] < 60 && footer[6] < 24) {
+			memcpy(gb->cart_rtc, footer + sizeof rtc_magic, 5);
+			Serial.printf("I clock restored: day %u, %02u:%02u:%02u\n",
+			              (unsigned)(gb->cart_rtc[3] | ((gb->cart_rtc[4] & 1) << 8)),
+			              gb->cart_rtc[2], gb->cart_rtc[1], gb->cart_rtc[0]);
+		}
+	}
+	f.close();
+	Serial.printf("I read_cart_ram_file(%s) %lu bytes\n",
+	              filename, (unsigned long)save_size);
 }
 
 /* Write the battery-backed save for the running game to the SD. */
 static void write_cart_ram_file(struct gb_s *gb)
 {
-	char filename[16];
+	char filename[17];   /* title: up to 16 characters + NUL */
 	gb_get_rom_name(gb, filename);
 	uint_fast32_t save_size = gb_get_save_size(gb);
 
-	if (save_size == 0)
+	if (save_size == 0 && !cart_has_rtc)
 		return;
 
 	if (SD.exists(filename))
@@ -349,7 +376,12 @@ static void write_cart_ram_file(struct gb_s *gb)
 
 	File f = SD.open(filename, FILE_WRITE);
 	if (f) {
-		f.write(ram, save_size);
+		if (save_size)
+			f.write(ram, save_size);
+		if (cart_has_rtc) {
+			f.write((const uint8_t *)rtc_magic, sizeof rtc_magic);
+			f.write(gb->cart_rtc, 5);
+		}
 		f.close();
 		Serial.printf("I write_cart_ram_file(%s) %lu bytes\n",
 		              filename, (unsigned long)save_size);
@@ -358,9 +390,41 @@ static void write_cart_ram_file(struct gb_s *gb)
 	}
 }
 
-/* Copy a .gb/.gbc image from the SD into the flash staging area. Programming is
- * done a sector at a time with core1 parked and interrupts disabled, so the SD
- * read between sectors still runs with interrupts on. */
+/* Read the flash chip's JEDEC ID (command 9Fh) to find its size. The third ID
+ * byte is the capacity as a power of two on Winbond, GigaDevice and most other
+ * QSPI flash: 15h = 2 MB, 16h = 4 MB, 17h = 8 MB, 18h = 16 MB (the RP2040's
+ * XIP window). An unrecognised ID keeps the stock Pico's 2 MB. The flash
+ * can't be read while the command runs, so core1 is parked and interrupts are
+ * off, as when programming it. */
+static void detect_flash_size(void)
+{
+	uint8_t tx[4] = { 0x9F, 0, 0, 0 };
+	uint8_t rx[4] = { 0, 0, 0, 0 };
+
+	rp2040.idleOtherCore();
+	uint32_t ints = save_and_disable_interrupts();
+	flash_do_cmd(tx, rx, sizeof tx);
+	restore_interrupts(ints);
+	rp2040.resumeOtherCore();
+
+	memcpy(flash_jedec_id, &rx[1], sizeof flash_jedec_id);
+	uint8_t capacity = rx[3];
+	if (capacity >= 0x14 && capacity <= 0x18)    /* 1 MB .. 16 MB */
+		flash_size_bytes = 1u << capacity;
+	else
+		flash_size_bytes = FLASH_DEFAULT_BYTES;
+	rom_area_bytes = flash_size_bytes > FLASH_TARGET_OFFSET ?
+	                 flash_size_bytes - FLASH_TARGET_OFFSET : 0;
+}
+
+/* Copy a .gb/.gbc image from the SD into the flash staging area. Each flash
+ * operation runs with core1 parked and interrupts disabled; the SD reads in
+ * between run with interrupts on. Each 64 KB block is erased with a single
+ * block-erase command when the copy reaches it, about four times faster than
+ * sixteen 4 KB sector erases at typical datasheet timings, then programmed
+ * 4 KB at a time.
+ * The staging area starts and ends on 64 KB boundaries, so a block erase
+ * never reaches outside it. */
 static bool load_cart_rom_file(const char *filename)
 {
 	File f = SD.open(filename, FILE_READ);
@@ -370,14 +434,16 @@ static bool load_cart_rom_file(const char *filename)
 	}
 
 	uint32_t fsize = (uint32_t)f.size();
-	if (fsize == 0 || fsize > ROM_MAX_BYTES) {
+	if (fsize == 0 || fsize > rom_area_bytes) {
 		f.close();
-		Serial.printf("E %s is %lu bytes; max is %lu\n", filename,
-		              (unsigned long)fsize, (unsigned long)ROM_MAX_BYTES);
+		Serial.printf("E %s is %lu KB; this flash has room for %lu KB\n", filename,
+		              (unsigned long)(fsize / 1024), (unsigned long)(rom_area_bytes / 1024));
 #if ENABLE_LCD
+		char msg[28];
 		mk_ili9225_fill(0x0000);
-		mk_ili9225_text((char *)"ROM too big for 2MB Pico", 0, 0, 0xFFFF, 0x0000);
-		mk_ili9225_text((char *)"(max 1 MB)", 0, 8, 0xFFFF, 0x0000);
+		mk_ili9225_text((char *)"ROM too big for this flash", 0, 0, 0xFFFF, 0x0000);
+		snprintf(msg, sizeof msg, "(max %lu MB)", (unsigned long)(rom_area_bytes >> 20));
+		mk_ili9225_text(msg, 0, 8, 0xFFFF, 0x0000);
 		sleep_ms(2000);
 #endif
 		return false;
@@ -388,7 +454,10 @@ static bool load_cart_rom_file(const char *filename)
 	uint32_t total  = 0;
 	uint32_t sector = 0;
 
-	Serial.printf("I flashing %s (%lu bytes) ...\n", filename, (unsigned long)fsize);
+	Serial.printf("I flashing %s (%lu KB; flash %lu KB, JEDEC ID %02X %02X %02X, ROM space %lu KB) ...\n",
+	              filename, (unsigned long)(fsize / 1024), (unsigned long)(flash_size_bytes / 1024),
+	              flash_jedec_id[0], flash_jedec_id[1], flash_jedec_id[2],
+	              (unsigned long)(rom_area_bytes / 1024));
 #if ENABLE_LCD
 	mk_ili9225_fill(0x0000);
 	mk_ili9225_text((char *)"Loading ROM...", 0, 0, 0xFFFF, 0x0000);
@@ -401,10 +470,12 @@ static bool load_cart_rom_file(const char *filename)
 		if (br < (int)FLASH_SECTOR_SIZE)
 			memset(buffer + br, 0xFF, FLASH_SECTOR_SIZE - br);
 
-		/* Program this sector safely. */
+		/* Erase the 64 KB block on reaching it, then program this 4 KB. */
+		bool block_start = (offset % FLASH_BLOCK_SIZE) == 0;
 		rp2040.idleOtherCore();
 		uint32_t ints = save_and_disable_interrupts();
-		flash_range_erase(offset, FLASH_SECTOR_SIZE);
+		if (block_start)
+			flash_range_erase(offset, FLASH_BLOCK_SIZE);
 		flash_range_program(offset, buffer, FLASH_SECTOR_SIZE);
 		restore_interrupts(ints);
 		rp2040.resumeOtherCore();
@@ -661,6 +732,9 @@ void setup(void)
 	if (!SD.begin(GPIO_SD_CS, SPI1))
 		Serial.printf("E SD.begin failed - check card and wiring\n");
 
+	/* ---- Flash chip size, which sets the room for ROMs. ---- */
+	detect_flash_size();
+
 	/* ---- Hold SELECT at power-on to jump to the USB bootloader (reflash). ---- */
 	if (!gpio_get(GPIO_SELECT))
 		rp2040.rebootToBootloader();
@@ -687,7 +761,10 @@ void setup(void)
 	static struct gb_s gb;
 	enum gb_init_error_e ret;
 
-	Serial.printf("INIT: RP2040_GBC " FW_VERSION " ready\n");
+	Serial.printf("INIT: RP2040_GBC " FW_VERSION " ready (flash %lu KB, JEDEC ID %02X %02X %02X, ROM space %lu KB)\n",
+	              (unsigned long)(flash_size_bytes / 1024),
+	              flash_jedec_id[0], flash_jedec_id[1], flash_jedec_id[2],
+	              (unsigned long)(rom_area_bytes / 1024));
 
 	while (true) {
 		/* Ensure core1 has finished its last scanline before core0 takes the
@@ -714,7 +791,7 @@ void setup(void)
 		}
 
 		/* Pick a colour palette automatically for this title. */
-		char rom_title[16];
+		char rom_title[17];  /* up to 16 characters + NUL */
 		auto_assign_palette(palette, gb_colour_hash(&gb),
 		                    gb_get_rom_name(&gb, rom_title));
 		manual_palette_selected = 0;
@@ -732,11 +809,17 @@ void setup(void)
 		audio_init();
 #endif
 
+		/* Cartridge clock: start at zero; read_cart_ram_file() restores it
+		 * from the save file if one holds it. */
+		cart_has_rtc = (rom_bank0[0x147] == 0x0F || rom_bank0[0x147] == 0x10);
+		memset(gb.cart_rtc, 0, sizeof gb.cart_rtc);
+
 		read_cart_ram_file(&gb);
 
 		/* ---- Frame loop. ---- */
 		uint_fast32_t frames = 0;
 		uint64_t start_time  = time_us_64();
+		uint64_t rtc_next_us = time_us_64() + 1000000;
 		uint64_t next_frame  = time_us_64();
 		bool quit_to_menu    = false;
 
@@ -748,6 +831,13 @@ void setup(void)
 			} while (gb.gb_frame == 0);
 
 			frames++;
+
+			/* Advance the cartridge clock once per second of real time, whatever
+			 * the emulation speed (a real cartridge's clock has its own crystal). */
+			if (cart_has_rtc && (int64_t)(time_us_64() - rtc_next_us) >= 0) {
+				gb_tick_rtc(&gb);
+				rtc_next_us += 1000000;
+			}
 
 #if !ENABLE_SOUND
 			/* No audio to pace us, so hold to the Game Boy's 59.73 Hz. Skipped while

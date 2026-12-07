@@ -41,7 +41,7 @@ file in EasyEDA with **File → Open → EasyEDA…**, then save it into a proje
 | Ref | Part | Function |
 |---|---|---|
 | U1 | RP2040 | Microcontroller, 12 MHz crystal (X1) |
-| U2 | GD25Q16CNIGR | 2 MB QSPI flash |
+| U2 | GD25Q16CNIGR | 2 MB QSPI flash. A larger chip in the same package gives more ROM space; the firmware detects its size (v11) |
 | U3 | AP2112K-3.3 | 3.3 V regulator |
 | U4 | MAX98357A | I2S audio amplifier, speaker on J3 |
 | U5 | MCP73831T-3ACI/OT | Li-ion charger, battery on J4. Charges to 4.35 V: see the warning above. R9 = 10 kΩ sets 100 mA |

@@ -15,7 +15,8 @@ for sound.
 
 | Release | Status | What it adds |
 |---|---|---|
-| **v10** | Pre-release: awaiting hardware test | Sound (all four Game Boy channels, 44.1 kHz stereo over I2S) |
+| **v11** | Pre-release: 2 MB games confirmed on hardware; sound and clock not yet tested | ROM space sized to the flash chip (2 MB games on a 4 MB chip), cartridge clock, faster loading |
+| **v10** | Superseded by v11 | Sound (all four Game Boy channels, 44.1 kHz stereo over I2S) |
 | **v9** | Current stable baseline | Dedicated save / fast-forward / exit buttons; no sound |
 
 The full history, including the root cause of every bug fixed during the port, is in
@@ -26,7 +27,10 @@ The full history, including the root cause of every bug fixed during the port, i
 - Runs original Game Boy and Game Boy Color games (Peanut-GB with full Color support).
 - Original Game Boy games run at full speed at 276 MHz (78 fps measured with the limiter off).
 - ROM menu on screen: pick a game from the SD card and it is copied into flash and run from there.
-- Battery saves written back to the SD card.
+- ROM space set by the flash chip, detected at boot: 1 MB ROMs on a stock 2 MB Pico, 2 MB games
+  such as Pokémon Gold, Silver and Crystal on a 4 MB chip (v11).
+- Battery saves written back to the SD card, including the cartridge clock for games that have
+  one (v11).
 - Both cores used: core 0 emulates, core 1 drives the display.
 - Sound through a MAX98357A, paced by the audio clock (v10).
 - Fast-forward, manual colour palettes for original Game Boy games, PWM backlight control.
@@ -34,8 +38,8 @@ The full history, including the root cause of every bug fixed during the port, i
 
 ## Quick start
 
-1. Download `RP2040_GBC-v9-276MHz.uf2` (stable) or `RP2040_GBC-v10-276MHz.uf2` (sound) from
-   [Releases](../../releases).
+1. Download `RP2040_GBC-v9-276MHz.uf2` (stable, no sound) or `RP2040_GBC-v11-276MHz.uf2` (latest:
+   sound and larger ROMs) from [Releases](../../releases).
 2. Hold **BOOTSEL**, plug the Pico into USB, and copy the UF2 onto the **RPI-RP2** drive.
 3. Format a micro-SD card as **FAT32** and put your own `.gb` / `.gbc` ROMs in its **root** folder.
 
@@ -150,20 +154,30 @@ USB serial at 115200 baud. Set the line ending to **No line ending**, because En
 
 | Setting | File | Default | Notes |
 |---|---|---|---|
-| `ENABLE_SOUND` | `gb_config.h` | `1` (v10) | `0` builds without sound and uses the 59.73 Hz frame limiter |
+| `ENABLE_SOUND` | `gb_config.h` | `1` (since v10) | `0` builds without sound and uses the 59.73 Hz frame limiter |
 | `GPIO_*` pin numbers | `game.cpp` | See wiring | Set `GPIO_X_SAVE`, `GPIO_Y_FFWD` or `GPIO_USER_EXIT` to `-1` if your board uses that pin for something else |
-| `FLASH_TOTAL_BYTES` | `game.cpp` | 2 MB | Raise it on a board with more flash |
-| `FLASH_TARGET_OFFSET` | `game.cpp` | 1 MB | Where in flash the ROM is staged |
-| `FW_VERSION` | `game.cpp` | `"v10"` | Shown at boot and on the `b` line |
+| `FLASH_TARGET_OFFSET` | `game.cpp` | 1 MB | Where in flash the ROM is staged; the ROM space runs from there to the end of the chip |
+| `FLASH_DEFAULT_BYTES` | `game.cpp` | 2 MB | Flash size assumed when the chip's ID isn't recognised |
+| `FW_VERSION` | `game.cpp` | `"v11"` | Shown at boot and on the `b` line |
 
 ### ROM size and flash layout
 
-The selected ROM is copied from the SD card into flash at a **1 MB offset** and executed in place,
-so the largest ROM a 2 MB Pico can run is **1 MB**. Larger ROMs are refused with a message,
-because writing them would run past the end of flash and overwrite the firmware. Game Boy ROMs come
-in power-of-two sizes, so 2 MB games such as Pokémon Gold, Silver and Crystal need a 4 MB flash
-chip. For that, set `FLASH_TOTAL_BYTES` to 4 MB and select **Generic RP2040**, **4MB (no FS)** and
-Boot Stage 2 **W25Q080 QSPI /2**. The on-screen size message still reads 1 MB; that is cosmetic.
+The selected ROM is copied from the SD card into flash at a **1 MB offset** and executed in place.
+At boot the firmware reads the flash chip's JEDEC ID to find its size, and the ROM space runs from
+1 MB to the end of the chip:
+
+| Flash chip | ROM space | Largest Game Boy ROM that fits |
+|---|---|---|
+| 2 MB (stock Pico) | 1 MB | 1 MB |
+| 4 MB | 3 MB | 2 MB, such as Pokémon Gold, Silver and Crystal |
+| 8 MB | 7 MB | 4 MB |
+| 16 MB | 15 MB | 8 MB, the largest Game Boy ROM size |
+
+Game Boy ROMs come in power-of-two sizes, hence the last column. Larger ROMs are refused with a
+message, because writing them would run past the end of the chip and overwrite the firmware. One
+build works on every size: keep **Flash Size** on **2MB (no FS)**, which doesn't limit the ROM
+space. If the chip's ID isn't recognised, the firmware assumes 2 MB. The serial line printed when
+a ROM loads shows the detected size and the chip's ID.
 
 ## Performance
 
@@ -183,12 +197,16 @@ need roughly twice the emulation work per frame: *The Legend of Zelda: Oracle of
 ## Known limitations
 
 - Double-speed Game Boy Color games run below full speed, and with sound on their audio has gaps.
-- 1 MB maximum ROM size on a 2 MB Pico.
+- The flash chip sets the largest ROM: 1 MB on a stock 2 MB Pico (see
+  [ROM size and flash layout](#rom-size-and-flash-layout)).
+- The cartridge clock pauses while the console is off or in the menu, because the board has no
+  battery-backed clock.
 - Parts run above their ratings at 276 MHz: the flash at 138 MHz and the ILI9225 at 46 MHz SPI. A
   Pico's flash is rated 133 MHz, and the console PCB's GD25Q16C 104 MHz. Both work on the
   development board. If you see glitches or crashes, use 250 MHz; on the console PCB you can also
   slow the flash, as described in [hardware/README.md](hardware/README.md#firmware-settings-for-these-boards).
-- Sound (v10) has not yet been verified on hardware, and there is no software volume control.
+- Sound (v10 onwards) and the cartridge clock (v11) have not yet been verified on hardware, and
+  there is no software volume control.
 - ROMs are read from the SD card's root folder only.
 
 ## How it works
@@ -212,8 +230,9 @@ flowchart LR
   files, and that broke the `extern "C"` glue, so the `.ino` is only a stub.
 - **Second core.** arduino-pico starts core 1 itself and runs `loop1()`. The cores talk through
   `rp2040.fifo`, because the hardware FIFO is reserved by the core. Core 1 has its own 8 KB stack.
-- **Flash programming.** Each 4 KB sector is erased and written with core 1 parked
-  (`rp2040.idleOtherCore()`) and interrupts off. The SD read between sectors runs normally.
+- **Flash programming.** Each 64 KB block is erased with one command when the copy reaches it,
+  then written 4 KB at a time, with core 1 parked (`rp2040.idleOtherCore()`) and interrupts off
+  for each operation. The SD reads in between run normally.
 - **Speed.** The CPU core, memory access, line rendering, display path and sound synthesis run from
   RAM, leaving the flash cache to ROM data. The peripheral clock follows the CPU clock, as in the
   original firmware, so the display SPI isn't capped at 24 MHz.
@@ -245,11 +264,10 @@ flowchart LR
 
 ## Roadmap
 
-- Verify sound (v10) on hardware and add a volume control.
+- Verify sound and the cartridge clock on hardware, and add a volume control.
 - Speed up double-speed Game Boy Color games.
 - A firmware option to select the console PCB layout, so the D-pad pins don't need editing.
 - Move to an ST7789 display: a 1.9" 170×320 panel fits the 160×144 picture at 1:1.
-- Optional 4 MB flash build for 2 MB games.
 
 ## Credits and licence
 
