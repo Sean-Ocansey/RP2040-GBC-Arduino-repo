@@ -18,10 +18,9 @@
 /* Draw the LCD. Always on for a handheld. */
 #define ENABLE_LCD                   1
 
-/* Audio. Off by default so the sketch compiles and runs with no extra
- * libraries or wiring. Set to 1 (and see the audio section of the README)
- * to build the I2S sound path. This value is read by BOTH the Peanut-GB
- * sound hooks and the sketch, so flip it here only. */
+/* Audio through the I2S amplifier (on since v10). Set to 0 (see the audio
+ * section of the README) to build without the sound path. This value is read
+ * by BOTH the Peanut-GB sound hooks and the sketch, so flip it here only. */
 #ifndef ENABLE_SOUND
 #define ENABLE_SOUND                 1
 #endif
@@ -41,5 +40,13 @@
 
 /* No boot ROM. */
 #define PEANUT_GB_USE_BIOS           0
+
+/* Game Boy Color colour modes. In a GBC game, SELECT + LEFT/RIGHT switches
+ * between them (in an original Game Boy game those buttons change palette).
+ * Read by both the core (gb_core.c) and the sketch. */
+#define GB_CGB_COLOUR_EXACT          0   /* exactly the colours the game sets */
+#define GB_CGB_COLOUR_GBC_LCD        1   /* softer, like the original GBC screen */
+#define GB_CGB_COLOUR_MODES          2
+#define GB_CGB_COLOUR_DEFAULT        GB_CGB_COLOUR_EXACT   /* mode at power-up */
 
 #endif /* GB_CONFIG_H */

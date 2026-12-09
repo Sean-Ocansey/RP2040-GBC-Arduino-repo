@@ -15,6 +15,7 @@ for sound.
 
 | Release | Status | What it adds |
 |---|---|---|
+| **v12** | On `main`, awaiting hardware test; release to follow | Correct Game Boy Color colours (fixes a blue cast in every GBC game), a colour mode with the original GBC screen's look, palette-table fixes |
 | **v11** | Pre-release: 2 MB games confirmed on hardware; sound and clock not yet tested | ROM space sized to the flash chip (2 MB games on a 4 MB chip), cartridge clock, faster loading |
 | **v10** | Superseded by v11 | Sound (all four Game Boy channels, 44.1 kHz stereo over I2S) |
 | **v9** | Current stable baseline | Dedicated save / fast-forward / exit buttons; no sound |
@@ -33,7 +34,10 @@ The full history, including the root cause of every bug fixed during the port, i
   one (v11).
 - Both cores used: core 0 emulates, core 1 drives the display.
 - Sound through a MAX98357A, paced by the audio clock (v10).
-- Fast-forward, manual colour palettes for original Game Boy games, PWM backlight control.
+- Game Boy Color games in exactly the colours the game sets, or with the softer look of the
+  original GBC screen (v12). Original Game Boy games get the palette a Game Boy Color would give
+  them, or one of 13 manual palettes.
+- Fast-forward and PWM backlight control.
 - USB serial diagnostics: frame rate and clock report, and an emulated-CPU state dump.
 
 ## Quick start
@@ -127,8 +131,12 @@ the two are OR'ed, so the combinations always work.
 | Write the game's battery save to the SD card | SELECT + B | X |
 | Toggle fast-forward | SELECT + A | Y |
 | Save, then return to the ROM menu | SELECT + START | USER |
-| Cycle manual palette (original Game Boy games) | SELECT + LEFT / RIGHT | |
+| Previous / next manual palette (original Game Boy games) | SELECT + LEFT / RIGHT | |
+| Exact colours / GBC screen look (Game Boy Color games) | SELECT + LEFT / RIGHT | |
 | Backlight brighter / dimmer | SELECT + UP / DOWN | |
+
+The colour mode starts as exact colours at power-on and then stays as you set it for every Game
+Boy Color game until power-off. The serial monitor reports each palette or mode change.
 
 X and Y here mean the buttons on GP10 and GP11. On the console PCB those switches are printed
 Y_BTN and X_BTN respectively; [hardware/README.md](hardware/README.md#firmware-settings-for-these-boards)
@@ -158,7 +166,8 @@ USB serial at 115200 baud. Set the line ending to **No line ending**, because En
 | `GPIO_*` pin numbers | `game.cpp` | See wiring | Set `GPIO_X_SAVE`, `GPIO_Y_FFWD` or `GPIO_USER_EXIT` to `-1` if your board uses that pin for something else |
 | `FLASH_TARGET_OFFSET` | `game.cpp` | 1 MB | Where in flash the ROM is staged; the ROM space runs from there to the end of the chip |
 | `FLASH_DEFAULT_BYTES` | `game.cpp` | 2 MB | Flash size assumed when the chip's ID isn't recognised |
-| `FW_VERSION` | `game.cpp` | `"v11"` | Shown at boot and on the `b` line |
+| `GB_CGB_COLOUR_DEFAULT` | `gb_config.h` | `GB_CGB_COLOUR_EXACT` | Colour mode for Game Boy Color games at power-on; `GB_CGB_COLOUR_GBC_LCD` starts with the GBC screen look |
+| `FW_VERSION` | `game.cpp` | `"v12"` | Shown at boot and on the `b` line |
 
 ### ROM size and flash layout
 
@@ -205,8 +214,8 @@ need roughly twice the emulation work per frame: *The Legend of Zelda: Oracle of
   Pico's flash is rated 133 MHz, and the console PCB's GD25Q16C 104 MHz. Both work on the
   development board. If you see glitches or crashes, use 250 MHz; on the console PCB you can also
   slow the flash, as described in [hardware/README.md](hardware/README.md#firmware-settings-for-these-boards).
-- Sound (v10 onwards) and the cartridge clock (v11) have not yet been verified on hardware, and
-  there is no software volume control.
+- Sound (v10 onwards), the cartridge clock (v11) and the colour fix (v12) have not yet been
+  verified on hardware, and there is no software volume control.
 - ROMs are read from the SD card's root folder only.
 
 ## How it works

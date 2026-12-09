@@ -601,6 +601,36 @@ void auto_assign_palette(uint16_t palette[3][4], uint8_t game_checksum, const ch
 {
 	char disambiguation_character=game_title[3]; /* e.g. 'METROID' -> R */
 	printf("I auto_assign_palette(0x%02X,%s)\n", game_checksum,game_title);
+
+	/* Checksums shared by several titles only count when the 4th title letter
+	 * matches too, exactly as in the boot ROM; any other title with one of
+	 * these checksums gets the default palette (as an unknown game would).
+	 * Letters from the boot ROM's table, as reproduced by SameBoy's
+	 * cgb_boot.asm (Dups4thLetterArray). Up to v11 the last branch of each
+	 * case below caught every other letter as well. */
+	{
+		static const struct { uint8_t checksum; char letters[4]; } shared[] = {
+			{ 0xB3, "BUR" }, { 0x46, "ER" }, { 0x28, "FA" }, { 0xA5, "AR" },
+			{ 0xC6, "A " },  { 0xD3, "RI" }, { 0x27, "BN" }, { 0x61, "EA" },
+			{ 0x18, "KI" },  { 0x66, "EL" }, { 0x6A, "KI" }, { 0xBF, " C" },
+			{ 0x0D, "RE" },  { 0xF4, "- " },
+		};
+		for(unsigned i = 0; i < sizeof(shared) / sizeof(shared[0]); i++) {
+			if(shared[i].checksum != game_checksum)
+				continue;
+			int known = 0;
+			for(const char *c = shared[i].letters; *c; c++)
+				if(*c == disambiguation_character)
+					known = 1;
+			if(!known) {
+				/* Original Game Boy DMG color palette (monochrome 4-shades of green!) */
+				get_colour_palette(palette,0xFF,0xFF);
+				return;
+			}
+			break;
+		}
+	}
+
 	switch(game_checksum)
 	{
 		case 0x00:
@@ -670,13 +700,12 @@ void auto_assign_palette(uint16_t palette[3][4], uint8_t game_checksum, const ch
 				/* Batman - The Animated Series (USA, Europe) */
 				get_colour_palette(palette,0x0D,0x05);
 				break;
-			} else {
-				/* Donkey Kong Land (Japan) */
-				get_colour_palette(palette,0x0C,0x05);
-				break;
 			}
 
 			/* Yakuman (Japan);; Yakuman (Japan) (Rev A) */
+			/* (Up to v11 this was unreachable: a "Donkey Kong Land (Japan)"
+			 * branch caught every other title. The boot ROM has only Yakuman
+			 * for checksum 0x16, so every such title gets this palette.) */
 			get_colour_palette(palette,0x12,0x00);
 			break;
 		}

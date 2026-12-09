@@ -3,6 +3,43 @@
 Newest first. Frame rates were measured on a stock 2 MB Raspberry Pi Pico with the serial `b`
 command. The Game Boy runs at 59.73 fps.
 
+## v12: Correct colours (awaiting hardware test)
+
+- Fixed the blue cast in every Game Boy Color game. The GBC stores each colour as 15-bit BGR555
+  (red in the low bits). The emulator core swapped red and blue into RGB555, a layout meant for a
+  PC window, but the ILI9225 reads RGB565. So red showed at half strength, red's lowest bit landed
+  in green's top bit, and only blue was right: white came out pale cyan (`#7BFFFF`) and pure red
+  dark olive. Colours are now converted to RGB565, and all 32,768 come out exact. Original Game Boy
+  games were not affected: their palettes were already RGB565. The bug came from the upstream
+  `peanut_gb.h` and was in every earlier version.
+- New colour mode for Game Boy Color games. SELECT + RIGHT gives the softer look of the original
+  GBC screen, using the widely used colour matrix from near's (byuu's) "Color emulation" article,
+  scaled so white stays full white on this LCD. SELECT + LEFT goes back to exact colours. In
+  original Game Boy games the same buttons still change palette. The mode starts as exact colours
+  (`GB_CGB_COLOUR_DEFAULT` in `gb_config.h`) and lasts until power-off. Colours are converted only
+  when a game writes a palette or the mode changes, so neither mode costs frame time.
+- Palette table for original Game Boy games, checked against the Game Boy Color boot ROM's table as
+  reproduced by SameBoy, for all 256 title checksums with every possible 4th letter:
+  - Yakuman now gets its boot-ROM palette. A "Donkey Kong Land (Japan)" branch had made its line
+    unreachable and given every other title with that checksum another palette.
+  - When several titles share a checksum, the boot ROM also checks the 4th letter of the title. Now
+    the firmware does too: a title whose letter isn't one the boot ROM lists gets the default
+    palette, as an unknown game does. Before, the last branch caught it, so Rockman World, for
+    example, got Kirby's Dream Land 2's palette.
+  - The title is read into a zeroed buffer, so a title shorter than four characters no longer
+    supplies a stray 4th letter.
+  - Kept on purpose: unknown games still get the green DMG palette rather than the GBC's default;
+    manual palette "B + Left" stays a Game Boy Pocket–style grey; and three games the boot ROM
+    doesn't colour keep the palettes the original table gave them (Batman: The Animated Series,
+    Mega Man V, Castlevania II).
+  - Colour values: 50 of the table's 51 palette combinations match the boot ROM exactly; the other
+    is that Pocket-style grey.
+- SELECT + LEFT / RIGHT now print the new palette number or colour mode on the serial monitor.
+- Tested on the host with the real emulator core: both colour modes for all 32,768 colours; palette
+  writes through the GBC palette registers, and switching modes in both directions; the palette
+  table for all 16,640 checksum and letter combinations against the boot ROM's lookup. The 24 v11
+  checks still pass.
+
 ## v11: Larger ROMs (pre-release)
 
 Confirmed on hardware with a 4 MB flash chip: 2 MB games load and run. The cartridge clock, and

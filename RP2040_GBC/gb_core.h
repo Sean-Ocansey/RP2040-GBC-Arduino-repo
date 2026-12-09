@@ -52,6 +52,15 @@ void auto_assign_palette(uint16_t palette[3][4],
 
 void manual_assign_palette(palette_t palette, uint8_t selection);
 
+#if PEANUT_FULL_GBC_SUPPORT
+/* ---- Game Boy Color colour modes (bodies in gb_core.c) ----
+ * mode is one of the GB_CGB_COLOUR_* values in gb_config.h. Setting it also
+ * recomputes the current game's palettes, so the change shows at once. */
+uint16_t gb_cgb_colour(uint16_t bgr555);
+void gb_set_cgb_colour_mode(struct gb_s *gb, uint8_t mode);
+uint8_t gb_get_cgb_colour_mode(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

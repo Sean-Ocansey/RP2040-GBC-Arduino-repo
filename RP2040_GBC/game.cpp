@@ -76,7 +76,7 @@
 #define GPIO_Y_FFWD    11   /* Y:    toggle fast-forward  (= SELECT + A)     */
 #define GPIO_USER_EXIT  1   /* USER: save + exit to menu  (= SELECT + START) */
 
-#define FW_VERSION "v11"     /* shown on the serial 'b' line and at boot */
+#define FW_VERSION "v12"     /* shown on the serial 'b' line and at boot */
 
 /* ILI9225 LCD on spi0. */
 #define GPIO_CS        17
@@ -296,6 +296,31 @@ static bool extra_button_pressed(int pin, unsigned idx)
 		return false;
 	last_us[idx] = now;
 	return true;
+}
+
+/* SELECT + LEFT / RIGHT: change how the game is coloured. In an original
+ * Game Boy game this steps through the 13 manual palettes; in a Game Boy Color
+ * game it steps through the colour modes (GB_CGB_COLOUR_* in gb_config.h). */
+static void step_colours(struct gb_s *gb, int step)
+{
+#if PEANUT_FULL_GBC_SUPPORT
+	if (gb->cgb.cgbMode) {
+		static_assert(GB_CGB_COLOUR_MODES == 2, "give each colour mode a name");
+		static const char *const name[GB_CGB_COLOUR_MODES] = { "exact", "GBC screen" };
+		int mode = (int)gb_get_cgb_colour_mode() + step;
+		if (mode < 0 || mode >= GB_CGB_COLOUR_MODES)
+			return;
+		gb_set_cgb_colour_mode(gb, (uint8_t)mode);
+		Serial.printf("I colour mode: %s\n", name[mode]);
+		return;
+	}
+#endif
+	int sel = (int)manual_palette_selected + step;
+	if (sel < 0 || sel > 12)
+		return;
+	manual_palette_selected = (uint8_t)sel;
+	manual_assign_palette(palette, manual_palette_selected);
+	Serial.printf("I palette %d\n", sel);
 }
 
 /* ========================================================================= */
@@ -791,7 +816,8 @@ void setup(void)
 		}
 
 		/* Pick a colour palette automatically for this title. */
-		char rom_title[17];  /* up to 16 characters + NUL */
+		char rom_title[17] = { 0 };  /* up to 16 characters + NUL; zeroed so a
+		                              * short title gives no stray 4th letter */
 		auto_assign_palette(palette, gb_colour_hash(&gb),
 		                    gb_get_rom_name(&gb, rom_title));
 		manual_palette_selected = 0;
@@ -910,20 +936,10 @@ void setup(void)
 						led_pwm_duty_cycle = 255;
 					pwm_set_chan_level(led_slice, PWM_CHAN_A, led_pwm_duty_cycle);
 				}
-				if (!gb.direct.joypad_bits.right && prev_joypad_bits.right) {
-					/* next manual palette */
-					if (manual_palette_selected < 12) {
-						manual_palette_selected++;
-						manual_assign_palette(palette, manual_palette_selected);
-					}
-				}
-				if (!gb.direct.joypad_bits.left && prev_joypad_bits.left) {
-					/* previous manual palette */
-					if (manual_palette_selected > 0) {
-						manual_palette_selected--;
-						manual_assign_palette(palette, manual_palette_selected);
-					}
-				}
+				if (!gb.direct.joypad_bits.right && prev_joypad_bits.right)
+					step_colours(&gb, +1);   /* next palette / colour mode */
+				if (!gb.direct.joypad_bits.left && prev_joypad_bits.left)
+					step_colours(&gb, -1);   /* previous palette / colour mode */
 				if (!gb.direct.joypad_bits.start && prev_joypad_bits.start)
 					do_exit = true;      /* SELECT + START */
 				if (!gb.direct.joypad_bits.a && prev_joypad_bits.a)
