@@ -3,7 +3,10 @@
 Newest first. Frame rates were measured on a stock 2 MB Raspberry Pi Pico with the serial `b`
 command. The Game Boy runs at 59.73 fps.
 
-## v12: Correct colours (awaiting hardware test)
+## v12: Correct colours (latest release)
+
+Confirmed on hardware: Game Boy Color games show the right colours, with no blue cast. The sound
+carried over from v10 and the cartridge clock from v11 are not yet confirmed.
 
 - Fixed the blue cast in every Game Boy Color game. The GBC stores each colour as 15-bit BGR555
   (red in the low bits). The emulator core swapped red and blue into RGB555, a layout meant for a

@@ -15,10 +15,10 @@ for sound.
 
 | Release | Status | What it adds |
 |---|---|---|
-| **v12** | On `main`, awaiting hardware test; release to follow | Correct Game Boy Color colours (fixes a blue cast in every GBC game), a colour mode with the original GBC screen's look, palette-table fixes |
-| **v11** | Pre-release: 2 MB games confirmed on hardware; sound and clock not yet tested | ROM space sized to the flash chip (2 MB games on a 4 MB chip), cartridge clock, faster loading |
+| **v12** | Latest release: colours and 2 MB games confirmed on hardware; sound and clock not yet tested | Correct Game Boy Color colours (fixes a blue cast in every GBC game), a colour mode with the original GBC screen's look, palette-table fixes |
+| **v11** | Superseded by v12 | ROM space sized to the flash chip (2 MB games on a 4 MB chip), cartridge clock, faster loading |
 | **v10** | Superseded by v11 | Sound (all four Game Boy channels, 44.1 kHz stereo over I2S) |
-| **v9** | Current stable baseline | Dedicated save / fast-forward / exit buttons; no sound |
+| **v9** | Previous stable release | Dedicated save / fast-forward / exit buttons; no sound |
 
 The full history, including the root cause of every bug fixed during the port, is in
 [CHANGELOG.md](CHANGELOG.md).
@@ -42,8 +42,8 @@ The full history, including the root cause of every bug fixed during the port, i
 
 ## Quick start
 
-1. Download `RP2040_GBC-v9-276MHz.uf2` (stable, no sound) or `RP2040_GBC-v11-276MHz.uf2` (latest:
-   sound and larger ROMs) from [Releases](../../releases).
+1. Download `RP2040_GBC-v12-276MHz.uf2` (latest) from [Releases](../../releases). The previous
+   stable build, `RP2040_GBC-v9-276MHz.uf2`, is there too, without sound.
 2. Hold **BOOTSEL**, plug the Pico into USB, and copy the UF2 onto the **RPI-RP2** drive.
 3. Format a micro-SD card as **FAT32** and put your own `.gb` / `.gbc` ROMs in its **root** folder.
 
@@ -214,8 +214,8 @@ need roughly twice the emulation work per frame: *The Legend of Zelda: Oracle of
   Pico's flash is rated 133 MHz, and the console PCB's GD25Q16C 104 MHz. Both work on the
   development board. If you see glitches or crashes, use 250 MHz; on the console PCB you can also
   slow the flash, as described in [hardware/README.md](hardware/README.md#firmware-settings-for-these-boards).
-- Sound (v10 onwards), the cartridge clock (v11) and the colour fix (v12) have not yet been
-  verified on hardware, and there is no software volume control.
+- Sound (v10 onwards) and the cartridge clock (v11) have not yet been verified on hardware, and
+  there is no software volume control.
 - ROMs are read from the SD card's root folder only.
 
 ## How it works
