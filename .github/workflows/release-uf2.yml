@@ -1,0 +1,64 @@
+# Builds the firmware whenever a release is published and attaches the UF2 to
+# that release, so every release has a ready-to-flash file under Assets.
+#
+# If a UF2 with the same name is already attached (for example one uploaded by
+# hand), it is left as it is. To add a UF2 to an existing release, run this by
+# hand: Actions tab -> "Release UF2" -> "Run workflow", and enter the tag.
+
+name: Release UF2
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach the UF2 to, for example v12
+        required: true
+
+permissions:
+  contents: write   # needed to attach files to releases
+
+jobs:
+  uf2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      # Same settings as the README: Raspberry Pi Pico, Flash Size 2MB (no FS),
+      # CPU Speed 276 MHz, Optimize: -O2. The core version is pinned so every
+      # release is built with the same toolchain.
+      CORE: rp2040:rp2040@6.0.0
+      CORE_INDEX: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+      FQBN: rp2040:rp2040:rpipico:flash=2097152_0,freq=276,opt=Optimize2
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check out the release's source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Install arduino-cli
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install the Raspberry Pi Pico core (Earle Philhower)
+        run: |
+          arduino-cli core update-index --additional-urls "$CORE_INDEX"
+          arduino-cli core install "$CORE" --additional-urls "$CORE_INDEX"
+
+      - name: Build the UF2
+        run: |
+          arduino-cli compile --fqbn "$FQBN" --output-dir build RP2040_GBC
+          cp build/RP2040_GBC.ino.uf2 "RP2040_GBC-$TAG-276MHz.uf2"
+          sha256sum "RP2040_GBC-$TAG-276MHz.uf2"
+
+      - name: Attach the UF2 to the release
+        run: |
+          NAME="RP2040_GBC-$TAG-276MHz.uf2"
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qxF "$NAME"; then
+            echo "$NAME is already attached to $TAG, so it is left as it is."
+          else
+            gh release upload "$TAG" "$NAME"
+            echo "Attached $NAME to $TAG."
+          fi

@@ -42,8 +42,9 @@ The full history, including the root cause of every bug fixed during the port, i
 
 ## Quick start
 
-1. Download `RP2040_GBC-v12-276MHz.uf2` (latest) from [Releases](../../releases). The previous
-   stable build, `RP2040_GBC-v9-276MHz.uf2`, is there too, without sound.
+1. Download a UF2 from [Releases](../../releases): every release has its
+   `RP2040_GBC-<version>-276MHz.uf2` under **Assets**, built and attached automatically when the
+   release is published. The latest is v12; v9 is the previous stable build, without sound.
 2. Hold **BOOTSEL**, plug the Pico into USB, and copy the UF2 onto the **RPI-RP2** drive.
 3. Format a micro-SD card as **FAT32** and put your own `.gb` / `.gbc` ROMs in its **root** folder.
 
@@ -110,6 +111,15 @@ made from the Gerbers in `hardware/` wire the D-pad as UP GP2, DOWN GP3, LEFT GP
 This needs the **Earle Philhower arduino-pico core**. The Arduino Mbed OS RP2040 core is not
 supported: it has no second-core `setup1()`/`loop1()` support and doesn't expose the Pico SDK
 hardware APIs the emulator relies on.
+
+### Release builds
+
+Publishing a release on GitHub runs the **Release UF2** workflow
+([`.github/workflows/release-uf2.yml`](.github/workflows/release-uf2.yml)). It builds the tagged
+source with the settings above (core 6.0.0, 276 MHz) using arduino-cli and attaches
+`RP2040_GBC-<tag>-276MHz.uf2` to the release, usually within a few minutes. A UF2 already attached
+under that name is left as it is. To add a UF2 to an existing release, open the **Actions** tab,
+choose **Release UF2 → Run workflow** and enter the release's tag.
 
 ## Controls
 
@@ -252,6 +262,7 @@ flowchart LR
 
 ```
 .
+├── .github/workflows/     release-uf2.yml: builds the UF2 and attaches it to each release
 ├── RP2040_GBC/            Arduino sketch: open RP2040_GBC.ino
 │   ├── RP2040_GBC.ino     Stub required by the Arduino IDE
 │   ├── game.cpp           Setup, ROM menu, frame loop, hotkeys, hardware glue

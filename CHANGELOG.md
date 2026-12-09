@@ -38,6 +38,9 @@ carried over from v10 and the cartridge clock from v11 are not yet confirmed.
   - Colour values: 50 of the table's 51 palette combinations match the boot ROM exactly; the other
     is that Pocket-style grey.
 - SELECT + LEFT / RIGHT now print the new palette number or colour mode on the serial monitor.
+- Releases: publishing a release now runs a GitHub Actions workflow
+  (`.github/workflows/release-uf2.yml`) that builds the UF2 with the documented settings and
+  attaches it to the release, so every release has a ready-to-flash file without a manual upload.
 - Tested on the host with the real emulator core: both colour modes for all 32,768 colours; palette
   writes through the GBC palette registers, and switching modes in both directions; the palette
   table for all 16,640 checksum and letter combinations against the boot ROM's lookup. The 24 v11
