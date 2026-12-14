@@ -3,7 +3,53 @@
 Newest first. Frame rates were measured on a stock 2 MB Raspberry Pi Pico with the serial `b`
 command. The Game Boy runs at 59.73 fps.
 
-## v12: Correct colours (latest release)
+## v13: Saves fixed, autosave (latest release)
+
+Confirmed on hardware: Pokémon Red's save and Link's Awakening's save menu (A + B + SELECT +
+START) both work, the saves are written to the SD card automatically, and they load again after a
+power-off. The sound carried over from v10 and the cartridge clock from v11 are not yet confirmed.
+The last test build showed "v14" at boot; it was renamed v13 for release, and the two differ only
+in that version text.
+
+- Fixed saves for MBC3 and MBC5 games with more than one bank of save memory: Pokémon Red, Blue
+  and Yellow, and many Game Boy Color games. The emulator core wrote every save byte into the
+  first 8 KB bank while reading from the right one, so the game found a scrambled save and started
+  fresh. Writes now pick the bank the same way reads do, as in current upstream Peanut-GB
+  (`peanut_gb.h`). MBC3 games with a clock (Pokémon Gold, Silver and Crystal) mostly escaped,
+  because reading the clock happened to switch banking on. Save files that affected games wrote
+  under v12 or earlier are unusable: save again in the game.
+- Autosave. About a second after a game stops writing to its save memory, the save goes to the SD
+  card in 2 KB pieces, one per frame, so the game doesn't pause. If the game writes again
+  meanwhile, the half-written copy is dropped and saving starts over once it's quiet. A game that
+  never leaves its save memory alone is saved every ~5 minutes. X, SELECT + B and exiting still
+  save at once.
+- Save files are now `<ROM title>.sav`, with characters FAT can't store replaced by `_`. Each save
+  goes to `<title>.sav.tmp` and then replaces the `.sav` file, so a power cut mid-save keeps the
+  previous save, and a complete `.tmp` left by a power cut during the swap is loaded. Saves from
+  v12 and earlier (no extension) still load, and are removed once the game is saved under the new
+  name.
+- A game without a save starts with blank save memory, instead of whatever the previous game left
+  there (two games with the same save layout could pick up each other's save).
+- Save-memory accesses beyond the 32 KB buffer are ignored instead of overwriting other memory
+  (cartridges with 64 or 128 KB of save RAM).
+- SELECT hotkeys now act when the buttons are let go, and only when SELECT was held with exactly
+  one other button. Up to v12 a hotkey acted as soon as its second button went down, so a game's
+  own combination with SELECT never reached the game intact: A + B + SELECT + START (the soft
+  reset in many games, and the save menu in Link's Awakening) exited to the ROM menu, and could
+  also save and toggle fast-forward on the way. SELECT held with two or more other buttons now
+  goes to the game and triggers nothing, whatever order they are pressed in. Every hotkey keeps
+  its combination; the dedicated X, Y and USER buttons still act as soon as they are pressed.
+- Serial: `d` lists the SD card's files and sizes, in the ROM menu too, and `s` saves at once. Load
+  and save messages name the file and its size, and errors say what failed.
+- Tested on the host with the firmware's own save code driving the real emulator core: save-memory
+  banking for MBC1, MBC3 and MBC5; file names; loading with each fallback; autosave timing, the
+  chunked writes, a change mid-autosave, X during an autosave, a full SD card, a power cut
+  mid-autosave, and a game that never stops writing; the clock footer; switching games. Five
+  deliberately broken versions of the code were each caught. The hotkeys were tested with
+  frame-by-frame button sequences, including A + B + SELECT + START pressed in five different
+  orders. The 24 earlier flash and ROM-loading checks still pass.
+
+## v12: Correct colours
 
 Confirmed on hardware: Game Boy Color games show the right colours, with no blue cast. The sound
 carried over from v10 and the cartridge clock from v11 are not yet confirmed.

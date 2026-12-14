@@ -1044,7 +1044,11 @@ void __not_in_flash_func(__gb_write)(struct gb_s *gb, uint_fast16_t addr, uint8_
 				val &= 0x0F;
 				gb->gb_cart_ram_write(gb, addr, val);
 			}
-			else if(gb->cart_mode_select &&
+			/* RP2040 port (v13): same condition as the read side, as in
+			 * current upstream Peanut-GB. Up to v12 only MBC1's banking-mode
+			 * flag enabled RAM banks here, so MBC3 and MBC5 games wrote every
+			 * bank into bank 0 and lost their saves. */
+			else if((gb->cart_mode_select || gb->mbc != 1) &&
 					gb->cart_ram_bank < gb->num_ram_banks)
 			{
 				gb->gb_cart_ram_write(gb,

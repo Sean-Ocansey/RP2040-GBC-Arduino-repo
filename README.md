@@ -15,10 +15,11 @@ for sound.
 
 | Release | Status | What it adds |
 |---|---|---|
-| **v12** | Latest release: colours and 2 MB games confirmed on hardware; sound and clock not yet tested | Correct Game Boy Color colours (fixes a blue cast in every GBC game), a colour mode with the original GBC screen's look, palette-table fixes |
+| **v13** | Latest release: saves, autosave, colours and 2 MB games confirmed on hardware; sound and clock not yet tested | Saves fixed for MBC3 and MBC5 games (Pokémon Red, Blue and Yellow among them), autosave, safer save files, games' own SELECT combinations (A + B + SELECT + START) reach the game, SD card listing over serial |
+| **v12** | Superseded by v13 | Correct Game Boy Color colours (fixes a blue cast in every GBC game), a colour mode with the original GBC screen's look, palette-table fixes |
 | **v11** | Superseded by v12 | ROM space sized to the flash chip (2 MB games on a 4 MB chip), cartridge clock, faster loading |
 | **v10** | Superseded by v11 | Sound (all four Game Boy channels, 44.1 kHz stereo over I2S) |
-| **v9** | Previous stable release | Dedicated save / fast-forward / exit buttons; no sound |
+| **v9** | Last release without sound | Dedicated save / fast-forward / exit buttons; no sound |
 
 The full history, including the root cause of every bug fixed during the port, is in
 [CHANGELOG.md](CHANGELOG.md).
@@ -30,8 +31,8 @@ The full history, including the root cause of every bug fixed during the port, i
 - ROM menu on screen: pick a game from the SD card and it is copied into flash and run from there.
 - ROM space set by the flash chip, detected at boot: 1 MB ROMs on a stock 2 MB Pico, 2 MB games
   such as Pokémon Gold, Silver and Crystal on a 4 MB chip (v11).
-- Battery saves written back to the SD card, including the cartridge clock for games that have
-  one (v11).
+- Battery saves kept on the SD card as `<title>.sav`, written automatically shortly after the game
+  saves (v13), with the cartridge clock for games that have one (v11).
 - Both cores used: core 0 emulates, core 1 drives the display.
 - Sound through a MAX98357A, paced by the audio clock (v10).
 - Game Boy Color games in exactly the colours the game sets, or with the softer look of the
@@ -44,7 +45,7 @@ The full history, including the root cause of every bug fixed during the port, i
 
 1. Download a UF2 from [Releases](../../releases): every release has its
    `RP2040_GBC-<version>-276MHz.uf2` under **Assets**, built and attached automatically when the
-   release is published. The latest is v12; v9 is the previous stable build, without sound.
+   release is published. The latest is v13; v9 is the last build without sound.
 2. Hold **BOOTSEL**, plug the Pico into USB, and copy the UF2 onto the **RPI-RP2** drive.
 3. Format a micro-SD card as **FAT32** and put your own `.gb` / `.gbc` ROMs in its **root** folder.
 
@@ -121,6 +122,11 @@ source with the settings above (core 6.0.0, 276 MHz) using arduino-cli and attac
 under that name is left as it is. To add a UF2 to an existing release, open the **Actions** tab,
 choose **Release UF2 → Run workflow** and enter the release's tag.
 
+Version numbers go up only with releases. Builds made for testing before a release are labelled
+`vN-test1`, `vN-test2` and so on in `FW_VERSION` (shown at boot), and the release itself is plain
+`vN`, matching its tag and UF2 name. v10 never had a release of its own, so the releases run v9,
+v11, v12, v13.
+
 ## Controls
 
 **ROM menu**
@@ -132,13 +138,16 @@ choose **Release UF2 → Run workflow** and enter the release's tag.
 | A or B | Copy the highlighted ROM to flash and start it |
 | START | Restart the ROM already in flash, without copying |
 
-**In game**, the D-pad, A, B, SELECT and START are the Game Boy's buttons. Hotkeys act when the
-second button goes down while SELECT is already held. The dedicated buttons do the same jobs, and
-the two are OR'ed, so the combinations always work.
+**In game**, the D-pad, A, B, SELECT and START are the Game Boy's buttons. A hotkey is SELECT
+plus one other button, and it acts when you let go (v13). SELECT held with two or more other
+buttons does nothing here and goes to the game, so games' own combinations work, such as
+A + B + SELECT + START: the soft reset in many games and the save menu in Link's Awakening. The
+dedicated buttons do the same jobs as soon as they are pressed, and the two are OR'ed, so the
+combinations always work.
 
 | Action | Combination | Dedicated button |
 |---|---|---|
-| Write the game's battery save to the SD card | SELECT + B | X |
+| Write the game's save to the SD card now (it also happens automatically) | SELECT + B | X |
 | Toggle fast-forward | SELECT + A | Y |
 | Save, then return to the ROM menu | SELECT + START | USER |
 | Previous / next manual palette (original Game Boy games) | SELECT + LEFT / RIGHT | |
@@ -152,8 +161,28 @@ X and Y here mean the buttons on GP10 and GP11. On the console PCB those switche
 Y_BTN and X_BTN respectively; [hardware/README.md](hardware/README.md#firmware-settings-for-these-boards)
 shows how to swap them.
 
-"Save" stores what the game itself saved, not a save state. Hold **SELECT at power-on** to
-reboot into the USB bootloader for reflashing.
+Hold **SELECT at power-on** to reboot into the USB bootloader for reflashing.
+
+### Saves
+
+Saving works like a cartridge's battery memory: use the game's own save, and the emulator copies
+the game's save memory to the SD card as `<ROM title>.sav`, for example `POKEMON RED.sav`. It
+stores what the game saved, not a save state: X copies the game's last save to the card, but
+doesn't record where you are, so save in the game first. Each game decides where you carry on
+from; Link's Awakening, for example, puts you back at the last doorway you came through.
+
+- **Automatically**, about a second after the game stops writing to its save memory (v13). The
+  file goes out in 2 KB pieces, one per frame, so the game doesn't pause. Some games also use their
+  save memory as scratch space (Pokémon Red and Blue do whenever a Pokémon picture appears), so
+  autosaves happen more often than the game saves; that does no harm.
+- **At once** with X or SELECT + B, and on the way back to the menu with USER or SELECT + START.
+
+Each save is written to `<title>.sav.tmp` first and then replaces `<title>.sav`, so switching off
+mid-save keeps the previous save. Saves from v12 and earlier, named just `<ROM title>`, still load,
+and are replaced by the `.sav` file the next time the game saves. Up to v12, MBC3 and MBC5 games
+with more than one bank of save memory (Pokémon Red, Blue and Yellow among them) lost their saves,
+and the files they left are unusable: save again in the game. The serial monitor shows each load
+and save, and `d` lists the files on the card.
 
 ### Serial monitor
 
@@ -165,6 +194,8 @@ USB serial at 115200 baud. Set the line ending to **No line ending**, because En
 | `p` | Dump the emulated CPU and IO registers, Game Boy Color state and the code bytes around PC |
 | `l` | Frame limiter on/off (builds without sound) |
 | `f` | Toggle fast-forward |
+| `d` | List the files on the SD card with their sizes; works in the ROM menu too |
+| `s` | Save to the SD card now, like X |
 | `q` | Return to the menu without saving |
 | `8` `2` `4` `6`, `z`, `x` | Press UP, DOWN, LEFT, RIGHT, A, B |
 
@@ -177,7 +208,8 @@ USB serial at 115200 baud. Set the line ending to **No line ending**, because En
 | `FLASH_TARGET_OFFSET` | `game.cpp` | 1 MB | Where in flash the ROM is staged; the ROM space runs from there to the end of the chip |
 | `FLASH_DEFAULT_BYTES` | `game.cpp` | 2 MB | Flash size assumed when the chip's ID isn't recognised |
 | `GB_CGB_COLOUR_DEFAULT` | `gb_config.h` | `GB_CGB_COLOUR_EXACT` | Colour mode for Game Boy Color games at power-on; `GB_CGB_COLOUR_GBC_LCD` starts with the GBC screen look |
-| `FW_VERSION` | `game.cpp` | `"v12"` | Shown at boot and on the `b` line |
+| `AUTOSAVE_QUIET_FRAMES` | `game.cpp` | `60` | Frames (about a second) the game must leave its save memory alone before an autosave; `0` turns autosave off |
+| `FW_VERSION` | `game.cpp` | `"v13"` | Shown at boot and on the `b` line |
 
 ### ROM size and flash layout
 
@@ -226,6 +258,7 @@ need roughly twice the emulation work per frame: *The Legend of Zelda: Oracle of
   slow the flash, as described in [hardware/README.md](hardware/README.md#firmware-settings-for-these-boards).
 - Sound (v10 onwards) and the cartridge clock (v11) have not yet been verified on hardware, and
   there is no software volume control.
+- Cartridges with more than 32 KB of save memory (rare) keep only the first 32 KB.
 - ROMs are read from the SD card's root folder only.
 
 ## How it works

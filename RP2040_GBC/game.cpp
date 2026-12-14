@@ -76,7 +76,7 @@
 #define GPIO_Y_FFWD    11   /* Y:    toggle fast-forward  (= SELECT + A)     */
 #define GPIO_USER_EXIT  1   /* USER: save + exit to menu  (= SELECT + START) */
 
-#define FW_VERSION "v12"     /* shown on the serial 'b' line and at boot */
+#define FW_VERSION "v13"     /* shown on the serial 'b' line and at boot */
 
 /* ILI9225 LCD on spi0. */
 #define GPIO_CS        17
@@ -115,21 +115,11 @@ static uint8_t  flash_jedec_id[3];          /* manufacturer, memory type, capaci
 static const uint8_t *rom = (const uint8_t *)(XIP_BASE + FLASH_TARGET_OFFSET);
 static unsigned char rom_bank0[65536];
 
-static uint8_t ram[32768];
+static uint8_t ram[32768];                /* the cartridge's battery-backed save RAM */
+static uint32_t cart_ram_changes = 0;     /* counts changes to ram[], for autosave */
 static volatile int lcd_line_busy = 0;
 static palette_t palette;                 /* active colour palette (DMG games) */
 static uint8_t manual_palette_selected = 0;
-
-static struct {
-	unsigned a      : 1;
-	unsigned b      : 1;
-	unsigned select : 1;
-	unsigned start  : 1;
-	unsigned right  : 1;
-	unsigned left   : 1;
-	unsigned up     : 1;
-	unsigned down   : 1;
-} prev_joypad_bits;
 
 /* Inter-core command word passed over rp2040.fifo. */
 #define CORE_CMD_NOP      0
@@ -204,13 +194,16 @@ uint8_t __not_in_flash_func(gb_rom_read)(struct gb_s *gb, const uint_fast32_t ad
 uint8_t __not_in_flash_func(gb_cart_ram_read)(struct gb_s *gb, const uint_fast32_t addr)
 {
 	(void)gb;
-	return ram[addr];
+	return addr < sizeof(ram) ? ram[addr] : 0xFF;   /* carts over 32 KB: no RAM there */
 }
 
 void __not_in_flash_func(gb_cart_ram_write)(struct gb_s *gb, const uint_fast32_t addr, const uint8_t val)
 {
 	(void)gb;
-	ram[addr] = val;
+	if (addr < sizeof(ram) && ram[addr] != val) {
+		ram[addr] = val;
+		cart_ram_changes++;   /* tells autosave the game changed its save */
+	}
 }
 
 void gb_error(struct gb_s *gb, const enum gb_error_e gb_err, const uint16_t addr)
@@ -298,6 +291,29 @@ static bool extra_button_pressed(int pin, unsigned idx)
 	return true;
 }
 
+/* SELECT hotkeys. A hotkey is SELECT plus exactly one other button, and it
+ * acts when the buttons are let go. SELECT held with two or more other
+ * buttons does nothing here and simply reaches the game, so games' own
+ * combinations work: A + B + SELECT + START is the soft reset in many games
+ * and opens the save menu in Link's Awakening. Up to v12 a hotkey acted as
+ * soon as its second button went down, so that combination exited to the
+ * menu (SELECT + START) and could also save and toggle fast-forward. */
+enum { HK_A = 1, HK_B = 2, HK_START = 4, HK_UP = 8, HK_DOWN = 16, HK_LEFT = 32, HK_RIGHT = 64 };
+
+/* Call once per frame with SELECT and the other buttons held (HK_ bits).
+ * Returns the HK_ bit of a SELECT + one-button hotkey just let go, else 0. */
+static uint8_t select_hotkey(bool select, uint8_t held)
+{
+	static uint8_t chord = 0;   /* every button held with SELECT in this combination */
+	if (select)
+		chord |= held;
+	if (chord == 0 || (select && held != 0))
+		return 0;                                 /* nothing yet, or still held */
+	const uint8_t done = chord;
+	chord = 0;
+	return (done & (done - 1)) == 0 ? done : 0;   /* exactly one other button */
+}
+
 /* SELECT + LEFT / RIGHT: change how the game is coloured. In an original
  * Game Boy game this steps through the 13 manual palettes; in a Game Boy Color
  * game it steps through the colour modes (GB_CGB_COLOUR_* in gb_config.h). */
@@ -351,25 +367,91 @@ static bool is_gb_rom(const char *name)
 static bool cart_has_rtc = false;
 static const char rtc_magic[4] = { 'R', 'T', 'C', '1' };
 
-/* Load the battery-backed save for the running game, if one exists on the SD. */
+/* ---- Save files ------------------------------------------------------------
+ *
+ * The game's battery-backed save RAM (ram[]) lives in the RP2040's memory,
+ * which is lost at power-off, so it is copied to the SD card as
+ * "<ROM title>.sav", plus the clock for clock cartridges:
+ *   - automatically, once the game has changed its save RAM and then left it
+ *     alone for AUTOSAVE_QUIET_FRAMES frames, i.e. it has finished saving.
+ *     The file is written AUTOSAVE_CHUNK_BYTES per frame so the game doesn't
+ *     stall, and is dropped if the game changes its save RAM meanwhile;
+ *   - all at once with X or SELECT + B, and on the way out to the menu.
+ * Every save goes to "<title>.sav.tmp" first and only then replaces
+ * "<title>.sav", so a power cut mid-write leaves the previous save intact.
+ * Saves from v12 and earlier, named just "<title>", are still read, and are
+ * removed once the game has been saved under the new name.
+ *
+ * Some games also use their save RAM as scratch space (Pokemon Red/Blue do,
+ * whenever a Pokemon picture is drawn), so autosave runs more often than the
+ * game saves; it costs a little time over a few frames, not a pause. */
+#define AUTOSAVE_QUIET_FRAMES    60             /* ~1 s; 0 turns autosave off */
+#define AUTOSAVE_CHUNK_BYTES     2048           /* written per frame while autosaving */
+#define AUTOSAVE_MAX_WAIT_FRAMES (60 * 60 * 5)  /* a game that never stops changing
+                                                 * its save RAM is saved every ~5 min */
+
+/* Save file name: the ROM title with any character FAT can't hold replaced,
+ * and the trailing spaces and dots FAT would drop removed, plus ext. */
+static void save_file_name(struct gb_s *gb, char *out, size_t size, const char *ext)
+{
+	char title[17] = { 0 };
+	gb_get_rom_name(gb, title);
+	size_t len = strlen(title);
+	while (len > 0 && (title[len - 1] == ' ' || title[len - 1] == '.'))
+		title[--len] = '\0';
+	for (size_t i = 0; i < len; i++)
+		if (strchr("\\/:*?\"<>|", title[i]) != NULL)
+			title[i] = '_';
+	snprintf(out, size, "%s%s", len > 0 ? title : "UNTITLED", ext);
+}
+
+/* Bytes of save RAM to keep: the cartridge's, at most our 32 KB. */
+static uint32_t save_ram_bytes(struct gb_s *gb)
+{
+	uint32_t n = gb_get_save_size(gb);
+	return n > sizeof(ram) ? sizeof(ram) : n;
+}
+
+/* Load the battery-backed save for the running game, if there is one. */
 static void read_cart_ram_file(struct gb_s *gb)
 {
-	char filename[17];   /* title: up to 16 characters + NUL */
-	gb_get_rom_name(gb, filename);
-	uint_fast32_t save_size = gb_get_save_size(gb);
+	const uint32_t bytes = save_ram_bytes(gb);
+	const uint32_t whole = bytes + (cart_has_rtc ? sizeof rtc_magic + 5 : 0);
+	char name[32], tmp[40], old[17] = { 0 };
+	save_file_name(gb, name, sizeof name, ".sav");
+	snprintf(tmp, sizeof tmp, "%s.tmp", name);
+	gb_get_rom_name(gb, old);              /* v12 and earlier: no extension */
 
-	if (save_size == 0 && !cart_has_rtc) {
-		Serial.printf("I no cart RAM for %s\n", filename);
+	/* With no save the RAM starts blank, as on a new cartridge, instead of
+	 * holding whatever the previous game left in it. */
+	memset(ram, 0xFF, sizeof ram);
+	if (whole == 0) {
+		Serial.printf("I %s has no save memory\n", old);
 		return;
 	}
 
-	File f = SD.open(filename, FILE_READ);
+	/* <title>.sav; else a complete <title>.sav.tmp (the power went while it
+	 * was replacing the save); else a save from v12 or earlier. */
+	const char *from = name;
+	File f = SD.open(name, FILE_READ);
 	if (!f) {
-		Serial.printf("I no save file %s yet (new game)\n", filename);
+		from = tmp;
+		f = SD.open(tmp, FILE_READ);
+		if (f && f.size() < whole) {
+			f.close();
+			f = File();
+		}
+	}
+	if (!f) {
+		from = old;
+		f = SD.open(old, FILE_READ);
+	}
+	if (!f) {
+		Serial.printf("I no save file %s yet (new game)\n", name);
 		return;
 	}
-	if (save_size)
-		f.read(ram, save_size);
+
+	const int got = bytes > 0 ? f.read(ram, bytes) : 0;
 	if (cart_has_rtc) {
 		uint8_t footer[sizeof rtc_magic + 5];
 		if ((size_t)f.read(footer, sizeof footer) == sizeof footer &&
@@ -382,37 +464,194 @@ static void read_cart_ram_file(struct gb_s *gb)
 		}
 	}
 	f.close();
-	Serial.printf("I read_cart_ram_file(%s) %lu bytes\n",
-	              filename, (unsigned long)save_size);
+	if (got < (int)bytes)
+		Serial.printf("E save file %s is too short: %d of %lu bytes\n",
+		              from, got, (unsigned long)bytes);
+	else
+		Serial.printf("I loaded save %s (%lu bytes)\n", from, (unsigned long)bytes);
 }
 
-/* Write the battery-backed save for the running game to the SD. */
-static void write_cart_ram_file(struct gb_s *gb)
+/* The save being written: to <title>.sav.tmp, then swapped in. */
+static struct {
+	File f;
+	bool active;            /* the .tmp file is open */
+	uint32_t bytes, done;   /* save RAM to write, and written so far */
+	char name[32], tmp[40];
+} save_job;
+
+/* Drop the save being written: its .tmp file goes, the .sav file stays. */
+static void save_abort(void)
 {
-	char filename[17];   /* title: up to 16 characters + NUL */
-	gb_get_rom_name(gb, filename);
-	uint_fast32_t save_size = gb_get_save_size(gb);
-
-	if (save_size == 0 && !cart_has_rtc)
+	if (!save_job.active)
 		return;
+	save_job.f.close();
+	save_job.active = false;
+	SD.remove(save_job.tmp);
+}
 
-	if (SD.exists(filename))
-		SD.remove(filename);
-
-	File f = SD.open(filename, FILE_WRITE);
-	if (f) {
-		if (save_size)
-			f.write(ram, save_size);
-		if (cart_has_rtc) {
-			f.write((const uint8_t *)rtc_magic, sizeof rtc_magic);
-			f.write(gb->cart_rtc, 5);
-		}
-		f.close();
-		Serial.printf("I write_cart_ram_file(%s) %lu bytes\n",
-		              filename, (unsigned long)save_size);
-	} else {
-		Serial.printf("E cannot open %s for writing\n", filename);
+/* Open <title>.sav.tmp for a new save. */
+static bool save_begin(struct gb_s *gb)
+{
+	save_abort();
+	save_job.bytes = save_ram_bytes(gb);
+	save_file_name(gb, save_job.name, sizeof save_job.name, ".sav");
+	snprintf(save_job.tmp, sizeof save_job.tmp, "%s.tmp", save_job.name);
+	if (save_job.bytes == 0 && !cart_has_rtc) {
+		Serial.printf("I nothing to save: this game has no save memory\n");
+		return false;
 	}
+	save_job.f = SD.open(save_job.tmp, "w");
+	if (!save_job.f) {
+		Serial.printf("E cannot create %s - is the SD card in?\n", save_job.tmp);
+		return false;
+	}
+	save_job.active = true;
+	save_job.done = 0;
+	return true;
+}
+
+/* Write up to max_bytes more of the save RAM. Returns 1 when all of it is
+ * written, 0 while there is more, -1 on a write error (the save is dropped). */
+static int save_continue(uint32_t max_bytes)
+{
+	uint32_t n = save_job.bytes - save_job.done;
+	if (n > max_bytes)
+		n = max_bytes;
+	if (n > 0 && save_job.f.write(ram + save_job.done, n) != n) {
+		Serial.printf("E writing %s failed - SD card full or removed?\n", save_job.tmp);
+		save_abort();
+		return -1;
+	}
+	save_job.done += n;
+	return save_job.done == save_job.bytes ? 1 : 0;
+}
+
+/* Add the clock, close the .tmp file and swap it in for the .sav file. */
+static bool save_finish(struct gb_s *gb, const char *what)
+{
+	bool ok = true;
+	if (cart_has_rtc)
+		ok = save_job.f.write((const uint8_t *)rtc_magic, sizeof rtc_magic) == sizeof rtc_magic &&
+		     save_job.f.write(gb->cart_rtc, 5) == 5;
+	save_job.f.close();
+	save_job.active = false;
+	if (!ok) {
+		Serial.printf("E writing %s failed - SD card full or removed?\n", save_job.tmp);
+		SD.remove(save_job.tmp);
+		return false;
+	}
+	if (SD.exists(save_job.name))
+		SD.remove(save_job.name);
+	if (!SD.rename(save_job.tmp, save_job.name)) {
+		Serial.printf("E cannot rename %s to %s\n", save_job.tmp, save_job.name);
+		return false;
+	}
+	char old[17] = { 0 };   /* the v12-and-earlier save it replaces, if any */
+	gb_get_rom_name(gb, old);
+	if (old[0] != '\0' && strcmp(old, save_job.name) != 0 && SD.exists(old))
+		SD.remove(old);
+	Serial.printf("I %s %s (%lu bytes)\n", what, save_job.name,
+	              (unsigned long)save_job.bytes);
+	return true;
+}
+
+/* Autosave bookkeeping. */
+static struct {
+	uint32_t seen;      /* cart_ram_changes when last looked at */
+	uint32_t quiet;     /* frames since the save RAM last changed */
+	uint32_t waiting;   /* frames since the oldest unsaved change */
+	bool pending;       /* the save RAM has changes not yet on the SD card */
+} autosave;
+
+/* A game has just started (its save loaded): nothing to save yet. */
+static void autosave_reset(void)
+{
+	save_abort();
+	autosave.seen = cart_ram_changes;
+	autosave.quiet = 0;
+	autosave.waiting = 0;
+	autosave.pending = false;
+}
+
+/* Save to the SD card now, all at once: X, SELECT + B, exit, serial 's'. */
+static bool write_cart_ram_file(struct gb_s *gb, const char *what)
+{
+	bool ok = save_begin(gb);
+	int r = 0;
+	while (ok && (r = save_continue(sizeof(ram))) == 0)
+		;
+	ok = ok && r == 1 && save_finish(gb, what);
+	if (ok) {
+		autosave.pending = false;
+		autosave.seen = cart_ram_changes;
+	}
+	return ok;
+}
+
+/* Called once per frame while a game runs. */
+static void autosave_frame(struct gb_s *gb)
+{
+#if AUTOSAVE_QUIET_FRAMES
+	if (cart_ram_changes != autosave.seen) {    /* the game changed its save RAM */
+		autosave.seen = cart_ram_changes;
+		autosave.quiet = 0;
+		if (!autosave.pending) {
+			autosave.pending = true;
+			autosave.waiting = 0;
+		}
+		save_abort();                       /* a copy being written is out of date */
+	} else if (autosave.pending && !save_job.active) {
+		autosave.quiet++;
+	}
+	if (!autosave.pending)
+		return;
+	autosave.waiting++;
+
+	/* A game that never leaves its save RAM alone: save it all at once. */
+	if (autosave.waiting >= AUTOSAVE_MAX_WAIT_FRAMES) {
+		if (!write_cart_ram_file(gb, "autosaved"))
+			autosave.pending = false;           /* SD trouble: wait for the next change */
+		return;
+	}
+	if (!save_job.active) {
+		if (autosave.quiet < AUTOSAVE_QUIET_FRAMES)
+			return;
+		if (!save_begin(gb)) {
+			autosave.pending = false;
+			return;
+		}
+	}
+	const int r = save_continue(AUTOSAVE_CHUNK_BYTES);
+	if (r == 0)
+		return;                                 /* more next frame */
+	if (r < 0 || !save_finish(gb, "autosaved"))
+		Serial.printf("E autosave failed - press X to try again\n");
+	autosave.pending = false;
+#else
+	(void)gb;
+#endif
+}
+
+/* Serial 'd', in the menu or in a game: list what is on the SD card. */
+static void list_sd_card(void)
+{
+	File root = SD.open("/");
+	if (!root) {
+		Serial.printf("E cannot open the SD card\n");
+		return;
+	}
+	Serial.printf("SD card:\n");
+	unsigned count = 0;
+	for (File entry = root.openNextFile(); entry; entry = root.openNextFile()) {
+		if (entry.isDirectory())
+			Serial.printf("  %-40s  (folder)\n", entry.name());
+		else
+			Serial.printf("  %-40s %8lu bytes\n", entry.name(), (unsigned long)entry.size());
+		entry.close();
+		count++;
+	}
+	root.close();
+	Serial.printf("%u item%s\n", count, count == 1 ? "" : "s");
 }
 
 /* Read the flash chip's JEDEC ID (command 9Fh) to find its size. The third ID
@@ -595,6 +834,9 @@ static void rom_file_selector(void)
 	mk_ili9225_text(filename[selected], 0, selected * 8, 0xFFFF, 0xF800);
 
 	while (true) {
+		if (Serial.available() && Serial.read() == 'd')
+			list_sd_card();   /* serial 'd': what is on the SD card */
+
 		bool up    = gpio_get(GPIO_UP);
 		bool down  = gpio_get(GPIO_DOWN);
 		bool left  = gpio_get(GPIO_LEFT);
@@ -790,6 +1032,7 @@ void setup(void)
 	              (unsigned long)(flash_size_bytes / 1024),
 	              flash_jedec_id[0], flash_jedec_id[1], flash_jedec_id[2],
 	              (unsigned long)(rom_area_bytes / 1024));
+	Serial.printf("I serial commands: d = list the SD card, s = save now (in a game)\n");
 
 	while (true) {
 		/* Ensure core1 has finished its last scanline before core0 takes the
@@ -841,6 +1084,7 @@ void setup(void)
 		memset(gb.cart_rtc, 0, sizeof gb.cart_rtc);
 
 		read_cart_ram_file(&gb);
+		autosave_reset();
 
 		/* ---- Frame loop. ---- */
 		uint_fast32_t frames = 0;
@@ -896,16 +1140,7 @@ void setup(void)
 			}
 #endif
 
-			/* Latch previous button state, then sample the pad (active-low). */
-			prev_joypad_bits.up     = gb.direct.joypad_bits.up;
-			prev_joypad_bits.down   = gb.direct.joypad_bits.down;
-			prev_joypad_bits.left   = gb.direct.joypad_bits.left;
-			prev_joypad_bits.right  = gb.direct.joypad_bits.right;
-			prev_joypad_bits.a      = gb.direct.joypad_bits.a;
-			prev_joypad_bits.b      = gb.direct.joypad_bits.b;
-			prev_joypad_bits.select = gb.direct.joypad_bits.select;
-			prev_joypad_bits.start  = gb.direct.joypad_bits.start;
-
+			/* Sample the pad (active-low). */
 			gb.direct.joypad_bits.up     = gpio_get(GPIO_UP);
 			gb.direct.joypad_bits.down   = gpio_get(GPIO_DOWN);
 			gb.direct.joypad_bits.left   = gpio_get(GPIO_LEFT);
@@ -915,37 +1150,37 @@ void setup(void)
 			gb.direct.joypad_bits.select = gpio_get(GPIO_SELECT);
 			gb.direct.joypad_bits.start  = gpio_get(GPIO_START);
 
-			/* ---- Hotkeys. Act when the second button goes down while SELECT
-			 * is held. Save / fast-forward / exit can also come from the dedicated
-			 * X / Y / USER buttons; the two sources are OR'ed. ---- */
+			/* ---- Hotkeys: SELECT + one other button, acting when let go (see
+			 * select_hotkey), so the game's own combinations with SELECT get
+			 * through. Save, fast-forward and exit also come from the dedicated
+			 * X / Y / USER buttons, which act as soon as they are pressed. ---- */
 			bool do_save = false, do_ffwd = false, do_exit = false;
-			if (!gb.direct.joypad_bits.select) {
-				if (!gb.direct.joypad_bits.up && prev_joypad_bits.up) {
-					/* brighter backlight */
-					if (led_pwm_duty_cycle >= 32)
-						led_pwm_duty_cycle -= 32;
-					else
-						led_pwm_duty_cycle = 0;
-					pwm_set_chan_level(led_slice, PWM_CHAN_A, led_pwm_duty_cycle);
-				}
-				if (!gb.direct.joypad_bits.down && prev_joypad_bits.down) {
-					/* dimmer backlight */
-					if (led_pwm_duty_cycle <= (255 - 32))
-						led_pwm_duty_cycle += 32;
-					else
-						led_pwm_duty_cycle = 255;
-					pwm_set_chan_level(led_slice, PWM_CHAN_A, led_pwm_duty_cycle);
-				}
-				if (!gb.direct.joypad_bits.right && prev_joypad_bits.right)
-					step_colours(&gb, +1);   /* next palette / colour mode */
-				if (!gb.direct.joypad_bits.left && prev_joypad_bits.left)
-					step_colours(&gb, -1);   /* previous palette / colour mode */
-				if (!gb.direct.joypad_bits.start && prev_joypad_bits.start)
-					do_exit = true;      /* SELECT + START */
-				if (!gb.direct.joypad_bits.a && prev_joypad_bits.a)
-					do_ffwd = true;      /* SELECT + A */
-				if (!gb.direct.joypad_bits.b && prev_joypad_bits.b)
-					do_save = true;      /* SELECT + B */
+			const uint8_t held =
+				(!gb.direct.joypad_bits.a     ? HK_A     : 0) | (!gb.direct.joypad_bits.b     ? HK_B     : 0) |
+				(!gb.direct.joypad_bits.start ? HK_START : 0) | (!gb.direct.joypad_bits.up    ? HK_UP    : 0) |
+				(!gb.direct.joypad_bits.down  ? HK_DOWN  : 0) | (!gb.direct.joypad_bits.left  ? HK_LEFT  : 0) |
+				(!gb.direct.joypad_bits.right ? HK_RIGHT : 0);
+			switch (select_hotkey(!gb.direct.joypad_bits.select, held)) {
+			case HK_UP:      /* brighter backlight */
+				if (led_pwm_duty_cycle >= 32)
+					led_pwm_duty_cycle -= 32;
+				else
+					led_pwm_duty_cycle = 0;
+				pwm_set_chan_level(led_slice, PWM_CHAN_A, led_pwm_duty_cycle);
+				break;
+			case HK_DOWN:    /* dimmer backlight */
+				if (led_pwm_duty_cycle <= (255 - 32))
+					led_pwm_duty_cycle += 32;
+				else
+					led_pwm_duty_cycle = 255;
+				pwm_set_chan_level(led_slice, PWM_CHAN_A, led_pwm_duty_cycle);
+				break;
+			case HK_RIGHT:   step_colours(&gb, +1); break;   /* next palette / colour mode */
+			case HK_LEFT:    step_colours(&gb, -1); break;   /* previous palette / colour mode */
+			case HK_START:   do_exit = true;        break;   /* SELECT + START */
+			case HK_A:       do_ffwd = true;        break;   /* SELECT + A */
+			case HK_B:       do_save = true;        break;   /* SELECT + B */
+			default:                                break;
 			}
 			if (extra_button_pressed(GPIO_X_SAVE, 0))    do_save = true;
 			if (extra_button_pressed(GPIO_Y_FFWD, 1))    do_ffwd = true;
@@ -955,10 +1190,10 @@ void setup(void)
 				gb.direct.frame_skip = !gb.direct.frame_skip;
 				Serial.printf("I fast-forward %s\n", gb.direct.frame_skip ? "on" : "off");
 			}
-			if (do_save || do_exit) {
-				write_cart_ram_file(&gb);   /* game's own battery save -> SD */
-				Serial.printf("I saved\n");
-			}
+			if (do_save || do_exit)
+				write_cart_ram_file(&gb, "saved");   /* save RAM -> SD card now */
+			else
+				autosave_frame(&gb);                 /* ...or once the game has saved */
 			if (do_exit)
 				quit_to_menu = true;
 
@@ -1053,11 +1288,14 @@ void setup(void)
 				case 'z':
 				case 'w':  gb.direct.joypad_bits.a      = 0; break;
 				case 'x':  gb.direct.joypad_bits.b      = 0; break;
-				case 'q':  quit_to_menu = true;              break;
+				case 'q':  quit_to_menu = true;              break;   /* without saving */
+				case 'd':  list_sd_card();                   break;
+				case 's':  write_cart_ram_file(&gb, "saved"); break;
 				default: break;
 				}
 			}
 		} /* frame loop */
+		save_abort();   /* only after 'q': an exit has already saved everything */
 
 		Serial.printf("\nEmulation ended - returning to menu\n");
 		/* core1 is still alive running loop1(); it simply blocks on the FIFO
